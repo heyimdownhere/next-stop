@@ -1859,7 +1859,11 @@
       if (data) toast("Stop alert cancelled.");
     } else {
       data = await stopAlertRequest("POST", "/api/stop-alerts", { trip_id: d.trip_id, stop_index: i });
-      if (data) toast(`You'll get a phone alert before ${d.stops[i].name}.`);
+      if (data) {
+        toast(data.confirmation === "sent"
+          ? `Alert set for ${d.stops[i].name}. A confirmation is on its way to ntfy.`
+          : `Alert set for ${d.stops[i].name}, but the confirmation didn't reach ntfy (${data.confirmation}). Check your ntfy subscription in Settings.`);
+      }
     }
     if (data) { stopAlerts.data = data; stopAlertsChanged(); }
   }
