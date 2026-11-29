@@ -1,0 +1,209 @@
+"""Stop alerts: when they fire, what they say, one topic per device, and the API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+
+import httpx2 as httpx
+import pytest
+
+from app.config import Settings
+from app.stop_alerts import TOPIC_PREFIX, NtfyNotifier, StopAlerts, make_notifier
+from tests.test_tracker import TZ, _app_with_fixture, tracker  # noqa: F401  (fixture)
+
+PHONE = "fp-" + "a" * 42
+TABLET = "fp-" + "b" * 42
+
+
+def at(h, m, s=0):
+    return datetime(2026, 11, 9, h, m, s, tzinfo=TZ).timestamp()  # a Monday
+
+
+class FakeNotifier:
+    channel = "fake"
+
+    def __init__(self, fail=False):
+        self.sent, self.fail = [], fail
+
+    def describe(self):
+        return "fake"
+
+    def subscribe_info(self, topic):
+        return {"topic": topic}
+
+    async def send(self, to, title, message, *, tags=(), urgent=True):
+        if self.fail:
+            raise RuntimeError("offline")
+        self.sent.append((to, title, message))
+
+    def titles(self):
+        return [t for _, t, _ in self.sent]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _alerts(tracker, tmp_path, when=None, minutes=None, notifier=None):  # noqa: F811
+    a = StopAlerts(tracker, tmp_path, notifier or FakeNotifier())
+    dev = a.device(PHONE, now=at(7, 0))
+    a.update_settings(dev, when, minutes)
+    return a, dev
+
+
+# t-0800 (schedule only): Alpha 8:00, Bravo 8:10, Central 8:40.
+def test_previous_stop_alert_fires_once_when_the_train_leaves_the_stop_before(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, when="previous")
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    run(a.check(at(8, 5)))            # between Alpha and Bravo: not yet
+    assert a.notifier.sent == []
+    run(a.check(at(8, 11)))           # left Bravo: next stop is Central
+    to, title, msg = a.notifier.sent[0]
+    assert to == dev.topic and title == "Next stop: Central"
+    assert "has left Bravo" in msg and "8:40 AM" in msg and "timetable only" in msg
+    run(a.check(at(8, 12)))
+    assert len(a.notifier.sent) == 1  # once only
+
+
+def test_minutes_alert_uses_the_devices_setting(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, when="minutes", minutes=5)
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    run(a.check(at(8, 11)))           # left Bravo, but "previous" is off
+    run(a.check(at(8, 34)))           # 6 min out
+    assert a.notifier.sent == []
+    run(a.check(at(8, 35, 30)))       # under 5 min
+    assert a.notifier.titles() == ["Central in about 4 min"]
+
+
+def test_both_alerts_fire_and_combine_when_due_together(tracker, tmp_path):  # noqa: F811
+    # Bravo is 10 minutes after Alpha: with a 15-minute setting both are due as it leaves Alpha.
+    b, dev = _alerts(tracker, tmp_path / "b", when="both", minutes=15)
+    w = b.add(dev, "t-0800", 1, now=at(7, 50))
+    run(b.check(at(8, 1)))
+    assert b.notifier.titles() == ["Next stop: Bravo"]
+    assert sorted(w.sent) == ["minutes", "previous"]
+
+    # (Time only moves forward in one test: the tracker caches the trains for a moment.)
+    a, dev = _alerts(tracker, tmp_path, when="both", minutes=3)
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    run(a.check(at(8, 11)))
+    run(a.check(at(8, 38)))
+    assert a.notifier.titles() == ["Next stop: Central", "Central in about 2 min"]
+
+
+def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  # noqa: F811
+    a, phone = _alerts(tracker, tmp_path, when="previous")
+    tablet = a.device(TABLET)
+    assert phone.topic != tablet.topic and phone.topic.startswith(TOPIC_PREFIX) and len(phone.topic) > 30
+    assert a.device(PHONE) is phone                       # the same id gets the same device back
+    assert tablet.when == "both"                          # settings are per device
+    a.add(phone, "t-0800", 2, now=at(7, 50))
+    a.add(tablet, "t-0800", 1, now=at(7, 50))             # same train, another device: both kept
+    assert len(a.watches) == 2
+    assert [v["stop_name"] for v in a.views(tablet)] == ["Bravo"]
+    phone_watch = next(w for w in a.watches.values() if w.device_id == PHONE)
+    assert not a.remove(tablet, phone_watch.id)           # can't cancel another device's alert
+    run(a.check(at(8, 1)))                                # tablet: left Alpha, next is Bravo
+    assert [(to, t) for to, t, _ in a.notifier.sent] == [(tablet.topic, "Next stop: Bravo")]
+    with pytest.raises(ValueError):
+        a.device("short")
+    old = phone.topic
+    assert a.new_topic_for(phone).topic != old
+
+
+def test_devices_and_watches_are_saved_across_restarts(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, minutes=7)
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    again = StopAlerts(tracker, tmp_path, FakeNotifier())
+    assert again.devices[PHONE].topic == dev.topic and again.devices[PHONE].minutes == 7
+    assert list(again.watches) == [w.id] and again.watches[w.id].stop_name == "Central"
+    run(again.check(at(9, 30)))       # long arrived
+    assert again.watches == {}
+    assert json.loads((tmp_path / "stop-alerts.json").read_text()) == []
+
+
+def test_failed_sends_are_retried_not_lost(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, when="previous", notifier=FakeNotifier(fail=True))
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    run(a.check(at(8, 11)))
+    assert w.sent == [] and w.last_error == "offline"
+    a.notifier.fail = False
+    run(a.check(at(8, 11, 10)))       # too soon to retry
+    assert a.notifier.sent == []
+    run(a.check(at(8, 11, 45)))
+    assert len(a.notifier.sent) == 1 and w.last_error is None
+
+
+def test_add_refuses_bad_stops_and_replaces_per_train(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path)
+    with pytest.raises(ValueError):
+        a.add(dev, "t-0800", 0, now=at(7, 50))           # the first stop
+    with pytest.raises(ValueError):
+        a.add(dev, "t-0800", 1, now=at(8, 20))           # already passed Bravo
+    with pytest.raises(KeyError):
+        a.add(dev, "nope", 1, now=at(7, 50))
+    a.add(dev, "t-0800", 1, now=at(7, 50))
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    assert [w.stop_name for w in a.watches.values()] == ["Central"]
+
+
+def test_ntfy_posts_json_to_the_server_root():
+    seen = {}
+
+    def handler(request):
+        seen.update(url=str(request.url), auth=request.headers.get("authorization"), body=json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    n = NtfyNotifier("https://ntfy.example/", "tk", client=client)
+    run(n.send("my-topic", "Next stop: Central", "Hi", tags=("train",)))
+    assert seen["url"] == "https://ntfy.example"
+    assert seen["auth"] == "Bearer tk"
+    assert seen["body"] == {"topic": "my-topic", "title": "Next stop: Central", "message": "Hi",
+                            "tags": ["train"], "priority": 5}
+    assert n.subscribe_info("t1") == {"server": "https://ntfy.example", "topic": "t1",
+                                      "web_url": "https://ntfy.example/t1", "app_url": "ntfy://ntfy.example/t1"}
+
+
+def test_on_unless_turned_off(tmp_path):
+    base = dict(api_token=None, config_dir=tmp_path, static_url="", published_url="", realtime_base="",
+                realtime_interval=30, static_check_interval=300, port=8080)
+    assert make_notifier(Settings(**base)).channel == "ntfy"
+    assert make_notifier(Settings(**base, stop_alerts=False)) is None
+
+
+def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="false")
+    r = c.get("/api/stop-alerts", headers={"X-Device-Id": PHONE}).json()
+    assert r["configured"] is False and r["settings"] == {"when": "both", "minutes": 3}
+    assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2},
+                  headers={"X-Device-Id": PHONE}).status_code == 409
+
+    main, c = _app_with_fixture(tracker, tmp_path / "on", monkeypatch, STOP_ALERTS="true")
+    sa = main.app.state.stop_alerts
+    sa.notifier = FakeNotifier()
+    monkeypatch.setattr("app.stop_alerts.time.time", lambda: at(7, 50))
+    phone, tablet = {"X-Device-Id": PHONE}, {"X-Device-Id": TABLET}
+    assert c.get("/api/stop-alerts").status_code == 400                           # no device id
+    assert c.get("/api/stop-alerts", headers={"X-Device-Id": "../x"}).status_code == 400
+    topic = c.get("/api/stop-alerts", headers=phone).json()["subscribe"]["topic"]
+    assert topic == c.get("/api/stop-alerts", headers=phone).json()["subscribe"]["topic"]  # remembered
+    assert topic != c.get("/api/stop-alerts", headers=tablet).json()["subscribe"]["topic"]
+    r = c.post("/api/metra/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2}, headers=phone)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["added"]["stop_name"] == "Central" and len(body["alerts"]) == 1
+    assert c.get("/api/stop-alerts", headers=tablet).json()["alerts"] == []        # not the tablet's
+    assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 0}, headers=phone).status_code == 422
+    assert c.post("/api/stop-alerts", json={"trip_id": "nope", "stop_index": 1}, headers=phone).status_code == 404
+    r = c.put("/api/stop-alerts/settings", json={"when": "minutes", "minutes": 7}, headers=phone).json()
+    assert r["settings"] == {"when": "minutes", "minutes": 7}
+    assert c.get("/api/stop-alerts", headers=tablet).json()["settings"]["when"] == "both"
+    assert c.put("/api/stop-alerts/settings", json={"when": "sometimes"}, headers=phone).status_code == 422
+    assert c.post("/api/stop-alerts/test", headers=phone).json() == {"sent": True}
+    assert sa.notifier.sent[0][:2] == (topic, "Next Stop test")
+    assert c.post("/api/stop-alerts/new-topic", headers=phone).json()["subscribe"]["topic"] != topic
+    assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=tablet).status_code == 404
+    assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=phone).json()["alerts"] == []

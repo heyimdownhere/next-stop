@@ -112,6 +112,14 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 - Every stop with the scheduled time crossed out and the live time beside it, where the train is now ("between Harlem Ave. and Berwyn") and how old its GPS fix is.
 - Drag the sheet up for all stops. The train is highlighted on the map, and tapping it on the map finds it on the board.
 
+### Stop alerts (Metra)
+
+- Tap 🔔 next to a stop in a train's sheet to get a phone notification before you get there. One stop per train; tap it again to cancel.
+- The **server** watches the train and sends the notification through [ntfy](https://ntfy.sh), so it arrives with the phone locked and the app closed. Nothing runs on the phone.
+- ⚙ Settings → Stop alerts sets when (per device): **Stop before** (the train has left the stop before yours), **Minutes** (1–30 minutes before your stop), or **Both**. When both are due at once you get one notification.
+- Accuracy: "Stop before" goes by where Metra says the train is, so it's the dependable one. "Minutes" goes by Metra's live prediction and can be a minute out: the server checks every 15 seconds and Metra's data is up to 30 seconds old. For a train with no live data the time comes from the timetable, and the notification says so.
+- Setup: each device gets its **own** ntfy topic automatically, a long random name nobody can guess. On a phone, open ⚙ Settings → Stop alerts, tap **Subscribe in the ntfy app** (or copy the topic into it), then **Send a test alert**. The app tells devices apart by a fingerprint of the device (hardware, screen, browser, language, time zone), worked out once and kept in its browser storage. Clearing the site's data usually gives the same fingerprint, so the device keeps its topic. Two identical phones set up the same way (same model, browser, language and settings) can come out the same; they would then count as one device and share its topic and alerts. A different browser on the same phone counts as another device. **New topic** in the same card replaces a topic you shared by mistake.
+
 ### Map
 
 - **Every line** in its official color, with station dots and trains that refresh every 30 seconds. Arrows show which way each train is heading.
@@ -266,6 +274,9 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `ALLOWED_HOSTS` | *(empty)* | Host names the app answers to, comma-separated (see "Security"). Empty = IP addresses, `localhost` and `*.ts.net` names only; `*` = any name. |
 | `CLIENT_REQUESTS_PER_MINUTE` | `600` | Spam protection: API requests a minute per device (see "Security"). `0` turns it off. |
 | `ADMIN_TOKEN` | *(empty)* | If set, changing settings needs this token (see "Security"). Or `ADMIN_TOKEN_FILE`. |
+| `STOP_ALERTS` | `true` | Stop alerts through ntfy (see "Stop alerts"). `false` turns them off. |
+| `NTFY_URL` | `https://ntfy.sh` | Your own ntfy server, if you run one. |
+| `NTFY_TOKEN` | *(empty)* | ntfy access token, for a server or topic that needs one. Or `NTFY_TOKEN_FILE`. |
 | `PUID` / `PGID` | `99` / `100` | User and group the app runs as inside the container (see "Security"). |
 | `EXPORT_MAX_ROWS` | `250000` | Most rows one CSV export returns (1,000–5,000,000). See "Exports". |
 | `MAP_DOWNLOAD` | `true` | Download the self-hosted map (see "The map"). `false` skips it. |
@@ -361,6 +372,12 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/history/station?station=ID&days=30` | On-time %, average and worst delay, and cancellations per scheduled departure. |
 | `GET /api/history/alerts?days=30` | Every alert seen. |
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
+| `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
+| `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. |
+| `DELETE /api/stop-alerts/{id}` | Cancel one. |
+| `PUT /api/stop-alerts/settings` | `{"when": "both" \| "previous" \| "minutes", "minutes": 1-30}` for this device. |
+| `POST /api/stop-alerts/new-topic` | Give this device a new topic. |
+| `POST /api/stop-alerts/test` | Send a test notification. |
 | `GET /api/docs` | Interactive API docs (served by this server). |
 
 ### CTA (`/api/cta/...`)

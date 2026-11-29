@@ -26,6 +26,7 @@ from .config import Settings, load_settings
 from .cta import CtaTracker
 from .cta_api import make_router as make_cta_router
 from .metra_api import MetraCommute, make_router as make_metra_router
+from .stop_alerts import StopAlerts, make_notifier, make_router as make_stop_alerts_router
 from .systems import System
 from .tracker import Tracker
 from .user_settings import UserSettings
@@ -66,7 +67,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     basemap = BaseMap(settings.config_dir, enabled=settings.map_download, source=settings.map_source,
                       bbox=settings.map_bbox, max_zoom=settings.map_max_zoom, refresh_days=settings.map_refresh_days)
 
+    stop_alerts = StopAlerts(tracker, settings.config_dir, make_notifier(settings))
     metra_router = make_metra_router(tracker, commute, settings)
+    metra_router.include_router(make_stop_alerts_router(stop_alerts))
     systems = [
         System("metra", "Metra", tracker, metra_router, live=settings.realtime_enabled),
         System("cta", "CTA 'L'", cta, make_cta_router(cta, cta_settings, settings, commute_leg, prefix=""),
@@ -82,7 +85,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if system.enabled:
                 await system.tracker.start()
         map_task = asyncio.create_task(_map_loop(basemap), name="map")
+        await stop_alerts.start()
         yield
+        await stop_alerts.stop()
         map_task.cancel()
         for system in reversed(systems):
             if system.enabled:
@@ -93,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.tracker, app.state.cta, app.state.basemap = tracker, cta, basemap
     app.state.commute, app.state.systems = commute, systems
+    app.state.stop_alerts = stop_alerts
 
     # Outermost first: refuse unknown host names, add the safety headers (also to
     # refusals), check the admin token for changes, cap request bodies, then

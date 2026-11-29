@@ -156,6 +156,11 @@ class Settings:
     client_requests_per_minute: int = 600
     # Most rows one CSV export may return.
     export_max_rows: int = 250_000
+    # Stop alerts (phone notifications as your train nears your stop), via ntfy.
+    # Each device gets its own random topic, so there's no topic to set here.
+    stop_alerts: bool = True
+    ntfy_url: str = "https://ntfy.sh"
+    ntfy_token: str | None = None
     warnings: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -192,6 +197,9 @@ class Settings:
             f"  ALLOWED_HOSTS         {self.hosts_summary()}",
             f"  ADMIN_TOKEN           {mask(self.admin_token, 'not set (anyone on the network can change settings)')}",
             f"  CLIENT_REQUESTS_PER_MINUTE {self.client_requests_per_minute or 'off'}",
+            f"  STOP_ALERTS           {'on' if self.stop_alerts else 'off'}",
+            f"  NTFY_URL              {self.ntfy_url}",
+            f"  NTFY_TOKEN            {mask(self.ntfy_token, 'not set')}",
             f"  EXPORT_MAX_ROWS       {self.export_max_rows}",
             f"  LOG_LEVEL             {self.log_level}",
         ]
@@ -224,6 +232,10 @@ def load_settings() -> Settings:
     if "*" in hosts:
         warnings.append("ALLOWED_HOSTS=* accepts any host name, so a web page you visit could reach the app "
                         "through DNS rebinding. List the names you use instead.")
+    ntfy_url = _text_env("NTFY_URL", "https://ntfy.sh").rstrip("/")
+    if not ntfy_url.lower().startswith(("http://", "https://")):
+        warnings.append(f"NTFY_URL={ntfy_url!r} should start with https://; using https://ntfy.sh")
+        ntfy_url = "https://ntfy.sh"
     level = (_str_env("LOG_LEVEL", "INFO") or "INFO").upper()
     if level not in VALID_LOG_LEVELS:
         warnings.append(f"LOG_LEVEL={level!r} is not one of {', '.join(VALID_LOG_LEVELS)}; using INFO")
@@ -267,5 +279,8 @@ def load_settings() -> Settings:
         admin_token=read_secret("ADMIN_TOKEN", warnings, "settings can be changed without a token"),
         export_max_rows=_int_env("EXPORT_MAX_ROWS", 250_000, 1_000, 5_000_000, warnings),
         client_requests_per_minute=_int_env("CLIENT_REQUESTS_PER_MINUTE", 600, 0, 100_000, warnings),
+        stop_alerts=_bool_env("STOP_ALERTS", True, warnings),
+        ntfy_url=ntfy_url,
+        ntfy_token=read_secret("NTFY_TOKEN", warnings, "sending to ntfy without a token"),
         warnings=tuple(warnings),
     )
