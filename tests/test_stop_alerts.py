@@ -46,16 +46,16 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def _alerts(tracker, tmp_path, when=None, minutes=None, notifier=None):  # noqa: F811
+def _alerts(tracker, tmp_path, alerts=None, minutes=None, notifier=None):  # noqa: F811
     a = StopAlerts(tracker, tmp_path, notifier or FakeNotifier())
     dev = a.device(PHONE, now=at(7, 0))
-    a.update_settings(dev, when, minutes)
+    a.update_settings(dev, alerts, minutes)
     return a, dev
 
 
 # t-0800 (schedule only): Alpha 8:00, Bravo 8:10, Central 8:40.
 def test_previous_stop_alert_fires_once_when_the_train_leaves_the_stop_before(tracker, tmp_path):  # noqa: F811
-    a, dev = _alerts(tracker, tmp_path, when="previous")
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous"])
     a.add(dev, "t-0800", 2, now=at(7, 50))
     run(a.check(at(8, 5)))            # between Alpha and Bravo: not yet
     assert a.notifier.sent == []
@@ -68,7 +68,7 @@ def test_previous_stop_alert_fires_once_when_the_train_leaves_the_stop_before(tr
 
 
 def test_minutes_alert_uses_the_devices_setting(tracker, tmp_path):  # noqa: F811
-    a, dev = _alerts(tracker, tmp_path, when="minutes", minutes=5)
+    a, dev = _alerts(tracker, tmp_path, alerts=["minutes"], minutes=5)
     a.add(dev, "t-0800", 2, now=at(7, 50))
     run(a.check(at(8, 11)))           # left Bravo, but "previous" is off
     run(a.check(at(8, 34)))           # 6 min out
@@ -79,14 +79,14 @@ def test_minutes_alert_uses_the_devices_setting(tracker, tmp_path):  # noqa: F81
 
 def test_both_alerts_fire_and_combine_when_due_together(tracker, tmp_path):  # noqa: F811
     # Bravo is 10 minutes after Alpha: with a 15-minute setting both are due as it leaves Alpha.
-    b, dev = _alerts(tracker, tmp_path / "b", when="both", minutes=15)
+    b, dev = _alerts(tracker, tmp_path / "b", alerts=["previous", "minutes"], minutes=15)
     w = b.add(dev, "t-0800", 1, now=at(7, 50))
     run(b.check(at(8, 1)))
     assert b.notifier.titles() == ["Next stop: Bravo"]
     assert sorted(w.sent) == ["minutes", "previous"]
 
     # (Time only moves forward in one test: the tracker caches the trains for a moment.)
-    a, dev = _alerts(tracker, tmp_path, when="both", minutes=3)
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous", "minutes"], minutes=3)
     a.add(dev, "t-0800", 2, now=at(7, 50))
     run(a.check(at(8, 11)))
     run(a.check(at(8, 38)))
@@ -94,11 +94,11 @@ def test_both_alerts_fire_and_combine_when_due_together(tracker, tmp_path):  # n
 
 
 def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  # noqa: F811
-    a, phone = _alerts(tracker, tmp_path, when="previous")
+    a, phone = _alerts(tracker, tmp_path, alerts=["previous"])
     tablet = a.device(TABLET)
     assert phone.topic != tablet.topic and phone.topic.startswith(TOPIC_PREFIX) and len(phone.topic) > 30
     assert a.device(PHONE) is phone                       # the same id gets the same device back
-    assert tablet.when == "both"                          # settings are per device
+    assert tablet.alerts == ["previous", "minutes"]       # settings are per device
     a.add(phone, "t-0800", 2, now=at(7, 50))
     a.add(tablet, "t-0800", 1, now=at(7, 50))             # same train, another device: both kept
     assert len(a.watches) == 2
@@ -125,7 +125,7 @@ def test_devices_and_watches_are_saved_across_restarts(tracker, tmp_path):  # no
 
 
 def test_failed_sends_are_retried_not_lost(tracker, tmp_path):  # noqa: F811
-    a, dev = _alerts(tracker, tmp_path, when="previous", notifier=FakeNotifier(fail=True))
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous"], notifier=FakeNotifier(fail=True))
     w = a.add(dev, "t-0800", 2, now=at(7, 50))
     run(a.check(at(8, 11)))
     assert w.sent == [] and w.last_error == "offline"
@@ -177,7 +177,7 @@ def test_on_unless_turned_off(tmp_path):
 def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="false")
     r = c.get("/api/stop-alerts", headers={"X-Device-Id": PHONE}).json()
-    assert r["configured"] is False and r["settings"] == {"when": "both", "minutes": 3}
+    assert r["configured"] is False and r["settings"] == {"alerts": ["previous", "minutes"], "minutes": 3}
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2},
                   headers={"X-Device-Id": PHONE}).status_code == 409
 
@@ -198,12 +198,95 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert c.get("/api/stop-alerts", headers=tablet).json()["alerts"] == []        # not the tablet's
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 0}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts", json={"trip_id": "nope", "stop_index": 1}, headers=phone).status_code == 404
-    r = c.put("/api/stop-alerts/settings", json={"when": "minutes", "minutes": 7}, headers=phone).json()
-    assert r["settings"] == {"when": "minutes", "minutes": 7}
-    assert c.get("/api/stop-alerts", headers=tablet).json()["settings"]["when"] == "both"
+    r = c.put("/api/stop-alerts/settings", json={"alerts": ["arrived", "minutes"], "minutes": 7}, headers=phone).json()
+    assert r["settings"] == {"alerts": ["minutes", "arrived"], "minutes": 7}
+    assert c.get("/api/stop-alerts", headers=tablet).json()["settings"]["alerts"] == ["previous", "minutes"]
+    assert c.put("/api/stop-alerts/settings", json={"alerts": []}, headers=phone).status_code == 400
+    assert c.put("/api/stop-alerts/settings", json={"alerts": ["soon"]}, headers=phone).status_code == 422
+    # The first version's setting still works.
+    assert c.put("/api/stop-alerts/settings", json={"when": "previous"}, headers=phone).json()["settings"]["alerts"] == ["previous"]
     assert c.put("/api/stop-alerts/settings", json={"when": "sometimes"}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts/test", headers=phone).json() == {"sent": True}
     assert sa.notifier.sent[0][:2] == (topic, "Next Stop test")
     assert c.post("/api/stop-alerts/new-topic", headers=phone).json()["subscribe"]["topic"] != topic
     assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=tablet).status_code == 404
     assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=phone).json()["alerts"] == []
+
+
+# ---- the "arrived" alert: Metra's data shows the train at your station ----------------------
+def _vehicle(lat, lon, ts, status=2, stop_id=None, trip="t-0800"):
+    from app.realtime import TripRef, VehicleInfo
+    return VehicleInfo(key="v1", trip=TripRef(trip, "L1", None, None, None, 0), label=None, lat=lat, lon=lon,
+                       bearing=None, speed=None, stop_id=stop_id, status=status, timestamp=int(ts))
+
+
+def test_arrived_when_metra_reports_the_train_stopped_at_the_station(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = [_vehicle(41.95, -87.80, at(8, 37), status=2, stop_id="C")]   # on its way
+    run(a.check(at(8, 37, 10)))
+    assert a.notifier.sent == []
+    tracker.rt.vehicles = [_vehicle(41.95, -87.80, at(8, 39), status=1, stop_id="C")]   # STOPPED_AT Central
+    run(a.check(at(8, 39, 10)))
+    to, title, msg = a.notifier.sent[0]
+    assert title == "Now at Central" and "Metra reports it stopped there" in msg
+    assert sorted(w.sent) == ["arrived", "minutes", "previous"]
+    run(a.check(at(8, 39, 40)))
+    assert len(a.notifier.sent) == 1                                                     # once only
+
+
+def test_arrived_when_the_trains_gps_is_at_the_station(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = [_vehicle(41.8900, -87.6400, at(8, 38))]                       # ~1.1 km out
+    run(a.check(at(8, 38, 10)))
+    assert a.notifier.sent == []
+    tracker.rt.vehicles = [_vehicle(41.8810, -87.6400, at(8, 38, 40))]                   # ~110 m from Central
+    run(a.check(at(8, 38, 50)))
+    assert a.notifier.titles() == ["Now at Central"] and "GPS puts it at the station" in a.notifier.sent[0][2]
+
+
+def test_an_old_fix_near_the_station_says_nothing(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = [_vehicle(41.8805, -87.6400, at(8, 30))]                       # 9 minutes old
+    run(a.check(at(8, 39)))
+    assert a.notifier.sent == []
+
+
+def test_arrived_without_a_position_goes_by_the_arrival_time_and_says_so(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived", "previous"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = []
+    run(a.check(at(8, 11)))                                                              # left Bravo
+    run(a.check(at(8, 39, 50)))                                                          # not yet 8:40
+    assert a.notifier.titles() == ["Next stop: Central"]
+    run(a.check(at(8, 40, 20)))
+    assert a.notifier.titles() == ["Next stop: Central", "Now at Central"]
+    assert "By the timetable" in a.notifier.sent[1][2]
+
+
+def test_arrived_is_off_unless_chosen(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = [_vehicle(41.95, -87.80, at(8, 39), status=1, stop_id="C")]
+    run(a.check(at(8, 39, 10)))
+    assert a.notifier.titles() == ["Next stop: Central"]                                 # no "Now at"
+    assert StopAlerts(tracker, tmp_path / "x", FakeNotifier()).device(PHONE).alerts == ["previous", "minutes"]
+
+
+def test_first_version_settings_carry_over(tracker, tmp_path):  # noqa: F811
+    (tmp_path / "stop-alert-devices.json").write_text(json.dumps([
+        {"id": PHONE, "topic": "nextstop-x", "created_at": 1.0, "when": "minutes", "minutes": 6}]))
+    dev = StopAlerts(tracker, tmp_path, FakeNotifier()).devices[PHONE]
+    assert dev.alerts == ["minutes"] and dev.minutes == 6 and dev.topic == "nextstop-x"
+
+
+def test_a_second_alert_soon_after_the_first_isnt_held_back(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous", "arrived"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    tracker.rt.vehicles = []
+    run(a.check(at(8, 11)))                                                              # left Bravo
+    tracker.rt.vehicles = [_vehicle(41.95, -87.80, at(8, 11, 5), status=1, stop_id="C")]
+    run(a.check(at(8, 11, 10)))                                                          # 10 s later: at Central
+    assert a.notifier.titles() == ["Next stop: Central", "Now at Central"]

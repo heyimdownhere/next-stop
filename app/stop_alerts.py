@@ -4,8 +4,11 @@ You pick a train and the stop you're getting off at (the bell next to a stop in
 a train's list of stops). The server then watches that train, using the same
 live data the boards use, and sends a notification:
 
-  - "previous": when the train leaves the stop before yours, and/or
-  - "minutes":  when it's about N minutes from your stop.
+  - "previous": when the train leaves the stop before yours,
+  - "minutes":  when it's about N minutes from your stop,
+  - "arrived":  when Metra's data shows the train at your station,
+
+any of the three, as each device chooses.
 
 Nothing runs on the phone, so alerts arrive with the screen locked and the app
 closed.
@@ -41,7 +44,7 @@ import httpx2 as httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from .util import atomic_write, json_response as _json
+from .util import atomic_write, haversine_m as distance_m, json_response as _json
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -49,7 +52,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("metra.stop_alerts")
 
-DEFAULT_WHEN = "both"
+ALERT_KINDS = ("previous", "minutes", "arrived")
+DEFAULT_ALERTS = ["previous", "minutes"]
+# What the "when" setting of the first version meant.
+WHEN_TO_ALERTS = {"both": ["previous", "minutes"], "previous": ["previous"], "minutes": ["minutes"]}
+ARRIVE_RADIUS = 200       # m: a train this close to the station is there (as the GPS estimates use)
+ARRIVE_FIX_AGE = 120      # s: an older GPS fix says nothing about arriving now
+ARRIVE_LATE = 120         # s: with no position, an arrival time this far past still counts
 DEFAULT_MINUTES = 3
 MAX_MINUTES = 30
 CHECK_EVERY = 15          # seconds between looks at the watched trains
@@ -135,7 +144,7 @@ class Device:
     id: str
     topic: str
     created_at: float
-    when: str = DEFAULT_WHEN       # "both", "previous" or "minutes"
+    alerts: list[str] = field(default_factory=lambda: list(DEFAULT_ALERTS))  # some of ALERT_KINDS
     minutes: int = DEFAULT_MINUTES
     last_seen: float = 0.0
 
@@ -174,7 +183,12 @@ class StopAlerts:
     @staticmethod
     def _read(path: Path, cls) -> list:
         try:
-            return [_from_dict(cls, r) for r in json.loads(path.read_text())]
+            rows = json.loads(path.read_text())
+            if cls is Device:
+                for r in rows:
+                    if "alerts" not in r and r.get("when") in WHEN_TO_ALERTS:
+                        r["alerts"] = list(WHEN_TO_ALERTS[r["when"]])
+            return [_from_dict(cls, r) for r in rows]
         except FileNotFoundError:
             return []
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -229,10 +243,14 @@ class StopAlerts:
             self._save_devices()
         return device
 
-    def update_settings(self, device: Device, when: str | None, minutes: int | None) -> Device:
+    def update_settings(self, device: Device, alerts: list[str] | None, minutes: int | None) -> Device:
+        if alerts is not None:
+            alerts = [k for k in ALERT_KINDS if k in alerts]
+            if not alerts:
+                raise ValueError("Pick at least one alert.")
         with self._lock:
-            if when is not None:
-                device.when = when
+            if alerts is not None:
+                device.alerts = alerts
             if minutes is not None:
                 device.minutes = minutes
             self._save_devices()
@@ -305,9 +323,47 @@ class StopAlerts:
             return "estimated from Metra GPS"
         return "timetable only: no live data for this train, so it may be off"
 
-    def due(self, w: Watch, d: dict, now: float, device: Device) -> tuple[list[str], str, str] | None:
+    def vehicles_by_trip(self) -> dict:
+        """Metra's latest raw vehicle reports, by the schedule's trip id."""
+        s = self.tracker.static
+        out: dict = {}
+        if not s:
+            return out
+        for v in self.tracker.rt.vehicles:
+            if v.trip is None:
+                continue
+            trip_id = s.resolve_trip(v.trip.trip_id, v.trip.route_id, v.trip.start_time,
+                                     v.trip.start_date, v.trip.direction_id)
+            if trip_id:
+                out[trip_id] = v
+        return out
+
+    def arrival(self, w: Watch, d: dict, now: float, vehicle) -> str | None:
+        """Whether Metra's data shows the train at the watched station now, and how:
+        "stopped" (Metra reports it stopped there), "near" (its GPS fix is within
+        ARRIVE_RADIUS of the station), or, with no position for the train at all,
+        "predicted"/"timetable" (the arrival time has come). None if not (yet)."""
+        st = d["stops"][w.stop_index]
+        s = self.tracker.static
+        if vehicle is not None and s is not None:
+            fresh = not vehicle.timestamp or now - vehicle.timestamp <= ARRIVE_FIX_AGE
+            if fresh and vehicle.status == 1 and vehicle.stop_id and (
+                    vehicle.stop_id == st["stop_id"] or self.tracker._station_of(vehicle.stop_id) == w.station_id):
+                return "stopped"  # VehicleStopStatus STOPPED_AT
+            place = s.stops.get(st["stop_id"])
+            if (fresh and place and not st["passed"]
+                    and distance_m(vehicle.lat, vehicle.lon, place["lat"], place["lon"]) <= ARRIVE_RADIUS):
+                return "near"
+            return None
+        if now - ARRIVE_LATE <= st["time"] <= now:
+            return "predicted" if d["live"] else "timetable"
+        return None
+
+    def due(self, w: Watch, d: dict, now: float, device: Device,
+            arrived: str | None = None) -> tuple[list[str], str, str] | None:
         """What to send for this watch now: (kinds, title, message), or None.
-        Pure: no side effects, so it can be tested on its own."""
+        `arrived` is what arrival() found. Pure: no side effects, so it can be
+        tested on its own."""
         k = w.stop_index
         st = d["stops"][k]
         train = f"Train #{d['train']}" if d["train"] else "Your train"
@@ -315,9 +371,18 @@ class StopAlerts:
             return ["cancelled"], f"{train} is cancelled", f"Metra lists it as cancelled. Your alert for {st['name']} is off."
         if st["skipped"]:
             return ["skipped"], f"{train} won't stop at {st['name']}", "Metra now shows it skipping your stop. Your alert is off."
+        want = set(device.alerts)
+        if arrived and "arrived" in want and "arrived" not in w.sent:
+            how = {
+                "stopped": "Metra reports it stopped there.",
+                "near": "Metra's GPS puts it at the station.",
+                "predicted": "By Metra's predicted arrival time: there's no GPS position for this train.",
+                "timetable": "By the timetable: no live data for this train, so it may be off.",
+            }[arrived]
+            # Past the earlier alerts now: they won't be sent after this one.
+            return ["arrived", "previous", "minutes"], f"Now at {st['name']}", f"{train} has reached {st['name']}. {how}"
         if not d["running"]:
             return None
-        want = {"previous", "minutes"} if device.when == "both" else {device.when}
         kinds = []
         left_prev = "previous" in want and d["next_index"] == k and not st["passed"]
         mins_left = (st["time"] - now) / 60
@@ -353,6 +418,7 @@ class StopAlerts:
         if self.tracker.static is None:
             return
         changed = False
+        vehicles = self.vehicles_by_trip() if self.watches else {}
         for w in list(self.watches.values()):
             device = self.devices.get(w.device_id)
             try:
@@ -370,8 +436,10 @@ class StopAlerts:
                 self.watches.pop(w.id, None)
                 changed = True
                 continue
-            todo = self.due(w, d, now, device)
-            if todo and self.notifier and now - w.last_try >= RETRY_AFTER:
+            arrived = self.arrival(w, d, now, vehicles.get(w.trip_id)) if "arrived" in device.alerts else None
+            todo = self.due(w, d, now, device, arrived)
+            # Wait RETRY_AFTER only after a failed send, not after one that went.
+            if todo and self.notifier and (w.last_error is None or now - w.last_try >= RETRY_AFTER):
                 kinds, title, message = todo
                 w.last_try = now
                 try:
@@ -426,7 +494,8 @@ class NewAlert(BaseModel):
 
 
 class AlertSettings(BaseModel):
-    when: Literal["both", "previous", "minutes"] | None = None
+    alerts: list[Literal["previous", "minutes", "arrived"]] | None = Field(None, max_length=3)
+    when: Literal["both", "previous", "minutes"] | None = None  # the first version's setting
     minutes: int | None = Field(None, ge=1, le=MAX_MINUTES)
 
 
@@ -447,7 +516,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return {"configured": n is not None, "channel": n.channel if n else None,
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
-                "settings": {"when": device.when, "minutes": device.minutes},
+                "settings": {"alerts": list(device.alerts), "minutes": device.minutes},
                 "alerts": alerts.views(device), "generated_at": time.time()}
 
     @r.get("/stop-alerts")
@@ -482,10 +551,15 @@ def make_router(alerts: StopAlerts) -> APIRouter:
 
     @r.put("/stop-alerts/settings")
     def put_settings(body: AlertSettings, x_device_id: str | None = Header(None)):
-        """When to alert this device: `when` = both, previous (the train left the
-        stop before yours) or minutes (`minutes` before your stop, 1-30)."""
+        """Which alerts this device gets, any of: `previous` (the train left the
+        stop before yours), `minutes` (`minutes` before your stop, 1-30) and
+        `arrived` (Metra's data shows the train at your station)."""
         device = device_or_400(x_device_id)
-        alerts.update_settings(device, body.when, body.minutes)
+        chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
+        try:
+            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         return _json(state(device))
 
     @r.post("/stop-alerts/new-topic")
