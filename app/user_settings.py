@@ -20,9 +20,8 @@ DEFAULTS = {
 
 
 class UserSettings:
-    def __init__(self, path: Path, defaults: dict | None = None):
+    def __init__(self, path: Path):
         self.path = path
-        self.defaults = DEFAULTS if defaults is None else defaults
         self._lock = threading.Lock()
         # The file as last read, with its modification time and size: boards ask
         # for the settings on every refresh, and the file rarely changes.
@@ -45,7 +44,7 @@ class UserSettings:
                 data = {}
             if not isinstance(data, dict):
                 data = {}
-            seen = self._seen = (stamp, {**self.defaults, **{k: v for k, v in data.items() if k in self.defaults}})
+            seen = self._seen = (stamp, {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}})
         return dict(seen[1])
 
     def update(self, changes: dict, check: Callable[[dict], None] | None = None) -> dict:
@@ -53,7 +52,7 @@ class UserSettings:
         may raise to refuse them: nothing is written then. One update at a time."""
         with self._lock:
             data = self.load()
-            data.update({k: v for k, v in changes.items() if k in self.defaults})
+            data.update({k: v for k, v in changes.items() if k in DEFAULTS})
             if check is not None:
                 check(data)
             self.path.parent.mkdir(parents=True, exist_ok=True)

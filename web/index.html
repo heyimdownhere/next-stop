@@ -322,12 +322,18 @@
     </section>
 
     <section class="settings-card" id="stop-alerts-card" hidden>
-      <div class="card-head"><h3>Stop alerts</h3><span class="muted small">All devices</span></div>
+      <div class="card-head"><h3>Stop alerts</h3><span class="muted small">This device</span></div>
       <p class="muted small">A notification on your phone as your Metra train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed.</p>
       <div id="stop-alerts-off" hidden>
-        <p class="small">Not set up on the server yet. Install the <b>ntfy</b> app on your phone, subscribe to a long, hard-to-guess topic name, then set <code>NTFY_TOPIC</code> to that name in the Docker/Unraid settings and restart.</p>
+        <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>
       </div>
       <div id="stop-alerts-form" hidden>
+        <div class="sa-sub">
+          <p class="small"><b>1.</b> Install the free <b>ntfy</b> app on this phone. <b>2.</b> Subscribe to this device's own topic:</p>
+          <div class="sa-topic"><input type="text" id="sa-topic" readonly aria-label="This device's ntfy topic"><button type="button" id="sa-copy" class="secondary-btn">Copy</button></div>
+          <p class="small"><a id="sa-app-link" class="secondary-btn" href="#">Subscribe in the ntfy app</a> <a id="sa-web-link" href="#" target="_blank" rel="noopener">or open it in the browser</a></p>
+          <p class="hint">Only this device's alerts go to this topic. Anyone who knows the topic can read them, so keep it to yourself. <button type="button" id="sa-new-topic" class="link-btn">New topic</button></p>
+        </div>
         <fieldset class="seg-field">
           <legend>Alert me</legend>
           <div class="seg">
@@ -343,7 +349,7 @@
           <p class="hint"><b>Stop before</b>: when the train leaves the stop before yours. <b>Minutes before</b>: when it's that close to your stop, by Metra's live times. With no live data for a train the alert goes by the timetable, and says so.</p>
         </fieldset>
         <ul id="stop-alerts-list" class="sa-list"></ul>
-        <p class="small muted">Sending to <span id="stop-alerts-to"></span>.</p>
+        <p class="small muted">Sending through <span id="stop-alerts-to"></span>. This device: <code id="sa-device"></code></p>
         <button type="button" id="sa-test" class="secondary-btn">Send a test alert</button>
       </div>
     </section>

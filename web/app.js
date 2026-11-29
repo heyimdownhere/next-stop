@@ -95,10 +95,10 @@
   // Changing settings. If the server has an ADMIN_TOKEN, ask for it once and keep it on this device.
   const TOKEN_KEY = "nextstop.adminToken";
   const putJson = (path, values) => sendJson("PUT", path, values);
-  async function sendJson(method, path, values) {
+  async function sendJson(method, path, values, extraHeaders) {
     const send = () => fetch(path, {
       method,
-      headers: { "Content-Type": "application/json", "X-Admin-Token": localStorage.getItem(TOKEN_KEY) || "" },
+      headers: { "Content-Type": "application/json", "X-Admin-Token": localStorage.getItem(TOKEN_KEY) || "", ...extraHeaders },
       body: values === undefined ? undefined : JSON.stringify(values),
     });
     let r = await send();
@@ -1664,12 +1664,72 @@
   // ---------- stop alerts: a phone notification (ntfy) as your train nears your stop ----------
   // The server watches the train and sends the notification, so it arrives with the app closed.
   const stopAlerts = { data: null };
+
+  // This device's id: a fingerprint of the device itself (hardware, screen, browser, language,
+  // time zone, how it draws text), worked out once and then kept in this browser's storage.
+  // The server gives each id its own ntfy topic. If the storage is cleared, the same device
+  // usually works out the same id again, so it keeps its topic. Version numbers are left out
+  // of the browser name so an update doesn't change it.
+  // The hash is plain JavaScript: crypto.subtle only exists on https pages, and the app is
+  // often opened over plain http on the home network.
+  const DEVICE_KEY = "nextstop.deviceId";
+  function cyrb53(str, seed) {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+  }
+  function canvasPrint() {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 220; c.height = 30;
+      const g = c.getContext("2d");
+      g.textBaseline = "top";
+      g.font = "16px Arial";
+      g.fillStyle = "#f60"; g.fillRect(100, 1, 60, 20);
+      g.fillStyle = "#069"; g.fillText("Next Stop 🚆 Ωμ, 7:42", 2, 4);
+      g.fillStyle = "rgba(102, 204, 0, 0.7)"; g.fillText("Next Stop 🚆 Ωμ, 7:42", 4, 6);
+      return c.toDataURL();
+    } catch (e) { return ""; }
+  }
+  function deviceFingerprint() {
+    const n = navigator, s = window.screen || {};
+    const parts = [
+      (n.userAgent || "").replace(/[\d._]+/g, ""),
+      n.platform, (n.languages || [n.language]).join(","),
+      n.hardwareConcurrency, n.deviceMemory, n.maxTouchPoints,
+      // Screen size either way round, so turning the phone doesn't matter.
+      [s.width, s.height].sort((a, b) => a - b).join("x"), s.colorDepth, window.devicePixelRatio,
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+      canvasPrint(),
+    ].map((v) => String(v ?? "")).join("|");
+    return "fp-" + [1, 2, 3].map((seed) => cyrb53(parts, seed)).join("");
+  }
+  function deviceId() {
+    let id = null;
+    try { id = localStorage.getItem(DEVICE_KEY); } catch (e) { /* storage blocked */ }
+    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+      id = deviceFingerprint();
+      try { localStorage.setItem(DEVICE_KEY, id); } catch (e) { /* works for this visit anyway */ }
+    }
+    return id;
+  }
+  const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
   function stopAlertWhen(st) {
     const m = `${st.minutes} min before`;
     return st.when === "previous" ? "when it leaves the stop before" : st.when === "minutes" ? m : `stop before + ${m}`;
   }
   async function loadStopAlerts() {
-    try { stopAlerts.data = await api("/api/stop-alerts"); } catch (e) { return; }
+    try {
+      const r = await fetch("/api/stop-alerts", { cache: "no-store", headers: deviceHeaders() });
+      if (!r.ok) return;
+      stopAlerts.data = await r.json();
+    } catch (e) { return; }
     stopAlertsChanged();
   }
   function stopAlertsChanged() {
@@ -1678,7 +1738,7 @@
   }
   async function stopAlertRequest(method, path, body) {
     let r;
-    try { r = await sendJson(method, path, body); } catch (e) { toast("Couldn't reach the server."); return null; }
+    try { r = await sendJson(method, path, body, deviceHeaders()); } catch (e) { toast("Couldn't reach the server."); return null; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
     return data;
@@ -1718,6 +1778,11 @@
     $("stop-alerts-form").hidden = !sa.configured;
     if (!sa.configured) return;
     $("stop-alerts-to").textContent = sa.sends_to;
+    $("sa-device").textContent = deviceId().slice(0, 11);
+    const sub = sa.subscribe || {};
+    $("sa-topic").value = sub.topic || "";
+    $("sa-app-link").href = sub.app_url || "#";
+    $("sa-web-link").href = sub.web_url || "#";
     document.querySelectorAll("#stop-alerts-form input[name=saWhen]").forEach((r) => { r.checked = r.value === sa.settings.when; });
     const mins = $("sa-minutes");
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
@@ -1742,6 +1807,22 @@
       if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
       else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
     }
+  });
+  $("sa-copy").addEventListener("click", async () => {
+    const box = $("sa-topic");
+    box.focus(); box.select();
+    let ok = false;
+    // The clipboard API only works on https pages; the older command works on plain http.
+    try { await navigator.clipboard.writeText(box.value); ok = true; } catch (e) {
+      try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    }
+    toast(ok ? "Topic copied. Paste it into ntfy → Subscribe to topic." : "Select the topic and copy it.");
+  });
+  $("sa-topic").addEventListener("focus", (e) => e.target.select());
+  $("sa-new-topic").addEventListener("click", async () => {
+    if (!confirm("Give this device a new topic? The old one stops getting alerts, so you'll need to subscribe again in ntfy.")) return;
+    const data = await stopAlertRequest("POST", "/api/stop-alerts/new-topic");
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("New topic made. Subscribe to it in ntfy."); }
   });
   $("sa-test").addEventListener("click", async () => {
     if (await stopAlertRequest("POST", "/api/stop-alerts/test")) toast("Test sent. Check your phone.");
