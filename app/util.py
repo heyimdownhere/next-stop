@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import logging
+import math
 import os
 import pickle
 import re
@@ -30,6 +31,22 @@ _MISSING = object()
 
 
 # ---- files -------------------------------------------------------------------------
+def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Metres between two points."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(a))
+
+
+def initial_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compass direction (0-360, north = 0) from the first point to the second."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
 def atomic_write(path: Path, content: bytes) -> None:
     """Write a file so a crash never leaves it half-written."""
     tmp = path.with_name(path.name + ".tmp")
@@ -211,14 +228,23 @@ class RedactSecrets(logging.Filter):
     """
 
     PATTERN = re.compile(r"([?&]key=)[^&\s\"']+")
+    # Find my train: the phone's location stays out of the log (access log lines).
+    LOCATION = re.compile(r"([?&](?:lat|lon|accuracy|heading|speed)=)[^&\s\"']+")
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             msg = record.getMessage()
         except Exception:
             return True
-        if "key=" in msg:
-            record.msg, record.args = self.PATTERN.sub(r"\1***", msg), ()
+        if "key=" not in msg and "lat=" not in msg:
+            return True
+        clean = lambda text: self.LOCATION.sub(r"\1***", self.PATTERN.sub(r"\1***", text))  # noqa: E731
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple):
+            # uvicorn's access log formatter unpacks the arguments (client, method,
+            # path, ...): blank the values inside them and keep their shape.
+            record.args = tuple(clean(a) if isinstance(a, str) else a for a in record.args)
+        else:
+            record.msg, record.args = clean(msg), ()
         return True
 
 

@@ -1661,6 +1661,112 @@
     if (pickersOpen) $(CTA.active() ? "cta-from" : "station-input").focus();
   });
 
+  // ---------- find my train: which Metra train the phone is on, from its location ----------
+  // The phone takes location readings for up to FIND_FOR ms while the app is open. The server
+  // compares each with every running train (see app/find_train.py). One clear match opens that
+  // train; several show a short list to pick from. Location only works on https pages.
+  const FIND_FOR = 20000;
+  const finder = { watch: null, timer: null, fixes: [], asked: 0, busy: false, last: null };
+  function findShow(html) {
+    const out = $("find-out");
+    out.innerHTML = `<div class="find-head">${html.head}<button type="button" class="find-x" aria-label="Close">✕</button></div>${html.body || ""}`;
+    out.hidden = false;
+  }
+  function findStop() {
+    if (finder.watch != null) navigator.geolocation.clearWatch(finder.watch);
+    clearTimeout(finder.timer);
+    finder.watch = null; finder.busy = false;
+    $("find-btn").removeAttribute("aria-busy");
+    $("find-btn-text").textContent = "Which train am I on?";
+  }
+  // Direction and speed: from the phone if it gives them, else from the first and last good
+  // readings of the last 20 seconds.
+  function findMotion() {
+    const f = finder.fixes, last = f[f.length - 1];
+    if (last.speed != null && last.heading != null && !Number.isNaN(last.heading) && last.speed > 0) return { heading: last.heading, speed: last.speed };
+    const good = f.filter((x) => x.acc <= 100 && last.t - x.t <= 20);
+    if (good.length < 2) return {};
+    const a = good[0], b = good[good.length - 1], dt = b.t - a.t;
+    if (dt < 3) return {};
+    const rad = Math.PI / 180, y = Math.sin((b.lon - a.lon) * rad) * Math.cos(b.lat * rad);
+    const x = Math.cos(a.lat * rad) * Math.sin(b.lat * rad) - Math.sin(a.lat * rad) * Math.cos(b.lat * rad) * Math.cos((b.lon - a.lon) * rad);
+    const dist = 6371000 * 2 * Math.asin(Math.sqrt(Math.sin((b.lat - a.lat) * rad / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lon - a.lon) * rad / 2) ** 2));
+    return { heading: (Math.atan2(y, x) / rad + 360) % 360, speed: dist / dt };
+  }
+  function findRow(c) {
+    const where = c.live
+      ? `${c.distance_m < 1000 ? `${c.distance_m} m away` : `${(c.distance_m / 1609.34).toFixed(1)} mi away`}${c.position_age_s != null ? ` · GPS ${c.position_age_s}s ago` : ""}`
+      : "by the timetable (no live position)";
+    const next = c.next_stop ? `${c.stopped ? "At" : "Next:"} ${c.next_stop} · ` : "";
+    return `<li data-trip="${esc(c.trip_id)}" tabindex="0">${c.route_short ? chip(c.route_short, c.color, c.text_color) : ""}
+      <span class="find-txt"><b>${c.train ? `#${esc(c.train)} ` : ""}to ${esc(c.destination || "?")}</b><span class="muted small">${esc(next + where)}</span></span></li>`;
+  }
+  async function findAsk(final) {
+    const last = finder.fixes[finder.fixes.length - 1];
+    const m = findMotion();
+    const q = new URLSearchParams({ lat: last.lat.toFixed(6), lon: last.lon.toFixed(6), accuracy: String(Math.round(last.acc)) });
+    if (m.heading != null && m.speed != null) { q.set("heading", m.heading.toFixed(0)); q.set("speed", m.speed.toFixed(1)); }
+    finder.asked = Date.now();
+    let r;
+    try { r = await api(`/api/locate?${q}`); } catch (e) {
+      if (final) findShow({ head: "<p>Couldn't reach the server.</p>" });
+      return;
+    }
+    if (!finder.busy && !final) return;  // closed meanwhile
+    finder.last = r;
+    if (r.confidence === "high") {
+      const c = r.candidates[0];
+      findStop();
+      if (!stopAlerts.data) await loadStopAlerts();
+      const sa = stopAlerts.data;
+      const tip = sa && sa.configured ? " Tap 🔔 next to your stop for a phone alert before it." : "";
+      findShow({ head: `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      openTrip(c.trip_id);
+      return;
+    }
+    if (r.confidence === "low") {
+      findShow({ head: `<p>${esc(r.message)}${final ? "" : " <span class=\"muted\">Still looking…</span>"}</p>`, body: `<ul class="find-list">${r.candidates.map(findRow).join("")}</ul>` });
+    } else if (final) {
+      findShow({ head: `<p>${esc(r.message)}</p>` });
+    }
+    if (final) findStop();
+  }
+  function findMyTrain() {
+    if (finder.busy) { findStop(); $("find-out").hidden = true; return; }
+    if (!window.isSecureContext || !navigator.geolocation) {
+      findShow({ head: "<p>Your browser only shares your location with <b>https://</b> pages. Open the app at its https address (see the README: Tailscale) to use this.</p>" });
+      return;
+    }
+    finder.fixes = []; finder.busy = true; finder.asked = 0; finder.last = null;
+    $("find-btn").setAttribute("aria-busy", "true");
+    $("find-btn-text").textContent = "Looking… (tap to stop)";
+    findShow({ head: '<p class="muted">Getting your location. Keep the app open for a few seconds.</p>' });
+    finder.watch = navigator.geolocation.watchPosition((pos) => {
+      const c = pos.coords;
+      finder.fixes.push({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: pos.timestamp / 1000, heading: c.heading, speed: c.speed });
+      // Ask once there's a usable reading, then every 5 s with more readings (and so direction).
+      if (c.accuracy <= 300 && Date.now() - finder.asked >= 5000) findAsk(false);
+    }, (err) => {
+      findStop();
+      findShow({ head: `<p>${err.code === 1
+        ? "Location is blocked for this app. Allow it in your browser's site settings, then try again."
+        : "Couldn't get your location. Try again with a clearer view of the sky (near a window)."}</p>` });
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: FIND_FOR });
+    finder.timer = setTimeout(() => {
+      if (!finder.busy) return;
+      if (finder.fixes.length) findAsk(true);
+      else { findStop(); findShow({ head: "<p>Couldn't get your location in time. Try again near a window.</p>" }); }
+    }, FIND_FOR);
+  }
+  $("find-btn").addEventListener("click", findMyTrain);
+  $("find-out").addEventListener("click", (e) => {
+    if (e.target.closest(".find-x")) { findStop(); $("find-out").hidden = true; }
+  });
+  $("find-out").addEventListener("keydown", (e) => {
+    const li = (e.key === "Enter" || e.key === " ") && e.target.closest(".find-list [data-trip]");
+    if (li) { e.preventDefault(); openTrip(li.dataset.trip); }
+  });
+
   // ---------- stop alerts: a phone notification (ntfy) as your train nears your stop ----------
   // The server watches the train and sends the notification, so it arrives with the app closed.
   const stopAlerts = { data: null };

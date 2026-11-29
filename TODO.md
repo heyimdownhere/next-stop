@@ -47,6 +47,7 @@ Over the first days and weeks:
 
 
 - [ ] **Stop alerts: check in real use.** On your phone, subscribe to its topic from Settings → Stop alerts, send a test, then set 🔔 on a real ride. Compare "Stop before" and "Minutes" timing with when the train actually arrives. Metra only for now.
+- [ ] **Find my train: check on a real ride.** Needs the https address (README: "Using it away from home", port 8443). Try it moving out on the line, and standing in Union Station or OTC.
 - [ ] **Stop alerts via Home Assistant.** Add a `HomeAssistantNotifier` in `app/stop_alerts.py` (calls `notify.mobile_app_…`; each device would pick its notify service instead of getting a topic) and pick it in `make_notifier()`; nothing else changes.
 - [ ] **"Leave now" alerts.** Set how long it takes to get to your station; get told when to leave, adjusted for live delays ("Leave by 7:04 for the 7:12, running 3 min late"). It can use the home/work profile and `/api/now`. Deliver via Home Assistant (`notify.mobile_app_…`) or ntfy.
 - [ ] **Phone notification for schedule changes.** Home Assistant notification when a schedule-change alert or a cancellation affects your lines or your next train (alerts already carry `schedule_change` in `/api/alerts`).
@@ -56,7 +57,7 @@ Over the first days and weeks:
 ## 5. Ideas
 
 - [ ] **Show trains that skip your stop** on the board, crossed out with "Skips <station>", instead of leaving them out.
-- [ ] **Install as an Android app:** give the server an https address with Tailscale (`tailscale serve --bg <port>`, MagicDNS + HTTPS certificates on), then Chrome → Install app. Check the icon and launch colours in light mode.
+- [ ] **Install as an Android app:** give the server an https address with Tailscale (`tailscale serve --bg --https=8443 8080`, MagicDNS + HTTPS certificates on; see README), then Chrome → Install app. Check the icon and launch colours in light mode.
 
 - [ ] Offline app shell (service worker): opens instantly even with no signal and shows the last board, marked as old.
 

@@ -1081,3 +1081,25 @@ a.secondary-btn { display: inline-block; text-decoration: none; }
 .sa-sub a:not(.secondary-btn) { color: var(--accent); font-size: 13px; margin-left: 6px; }
 .sa-list li.muted { font-size: 13px; }
 #sa-device { white-space: nowrap; }
+
+/* find my train: the button under the tabs, and what it found */
+.find { margin: 10px 0 4px; display: flex; flex-direction: column; gap: 8px; }
+body.sys-cta .find { display: none; }
+.find-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 14px;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+  font: inherit; font-weight: 700; font-size: 14px; cursor: pointer;
+}
+.find-btn svg { width: 18px; height: 18px; fill: var(--accent); flex: none; }
+.find-btn[aria-busy="true"] svg { animation: find-pulse 1.1s ease-in-out infinite; }
+@keyframes find-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .find-btn[aria-busy="true"] svg { animation: none; } }
+.find-out { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: 10px 12px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; }
+.find-out[hidden] { display: none; }
+.find-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.find-head p { margin: 0; }
+.find-x { flex: none; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 2px 4px; }
+.find-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.find-list li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer; min-height: 44px; }
+.find-list li:hover, .find-list li:focus-visible { border-color: var(--accent); outline: none; }
+.find-list .find-txt { flex: 1; display: flex; flex-direction: column; min-width: 0; }
