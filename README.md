@@ -112,6 +112,15 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 - Every stop with the scheduled time crossed out and the live time beside it, where the train is now ("between Harlem Ave. and Berwyn") and how old its GPS fix is.
 - Drag the sheet up for all stops. The train is highlighted on the map, and tapping it on the map finds it on the board.
 
+### Find my train (Metra)
+
+- On a train, tap **📍 Which train am I on?** under the tabs. The phone reads your location for up to 20 seconds while the app is open, and the server compares it with every running Metra train.
+- One clear match opens that train's stops, ready for a 🔔 stop alert. If a few trains could be yours, it lists them to pick from.
+- How it decides: it allows for how far each train could have gone since Metra's last GPS report (usually 10–20 seconds old), plus your phone's accuracy. When you're moving, trains seen going the other way are ruled out. A train's direction comes from how it has actually moved, not from Metra's "bearing", which is the way the cab faces: push-pull trains leave a terminal backwards. Trains Metra has no position for are placed by the timetable and never count as a sure match.
+- How well it works: on a moving train out on the line it should name your train outright. Standing in a downtown terminal, where trains sit side by side, it usually shows a short list until the train has moved. Checked against Metra's live positions (Nov 29): with data at its usual age, 30 of 42 simulated rides were named outright, the rest got a list that included the right train, and none were named wrongly.
+- **Needs the app's https address.** Browsers only give location to https pages (see "Using it away from home" below). Over plain `http://` the button explains this instead.
+- Your location goes only to your own server, isn't stored, and is blanked out of the server's log.
+
 ### Stop alerts (Metra)
 
 - Tap 🔔 next to a stop in a train's sheet to get a phone notification before you get there. One stop per train; tap it again to cancel.
@@ -194,6 +203,14 @@ GitHub builds and publishes a ready-to-run image (`ghcr.io/heyimdownhere/next-st
 **Updating:** Docker tab → **Check for Updates**, then **Apply update**.
 
 **Using it away from home:** put the server on a private network such as Tailscale or WireGuard. Don't port-forward the app to the internet: it has no login.
+
+**An https address with Tailscale** (needed for Find my train, and for installing the app on a phone): in the Tailscale admin console's DNS page turn on MagicDNS and **HTTPS Certificates** (this publishes the machine's name in public certificate logs). Then, where Tailscale runs on the server:
+
+```sh
+tailscale serve --bg --https=8443 8080     # 8080 = the app's port on the server
+```
+
+Open the app at `https://<machine>.<tailnet>.ts.net:8443`. No app setting changes are needed: `*.ts.net` names are allowed on any port. The new address has its own browser storage, so each device's display settings start fresh. Your stop-alert topic usually carries over (check ⚙ Settings → Stop alerts). Undo with `tailscale serve --https=8443 off`. Never use `tailscale funnel` for this app: that puts it on the public internet.
 
 ### Security
 
@@ -372,6 +389,7 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/history/station?station=ID&days=30` | On-time %, average and worst delay, and cancellations per scheduled departure. |
 | `GET /api/history/alerts?days=30` | Every alert seen. |
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
+| `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |
 | `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
 | `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. |
 | `DELETE /api/stop-alerts/{id}` | Cancel one. |

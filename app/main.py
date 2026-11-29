@@ -26,6 +26,7 @@ from .config import Settings, load_settings
 from .cta import CtaTracker
 from .cta_api import make_router as make_cta_router
 from .metra_api import MetraCommute, make_router as make_metra_router
+from .find_train import make_router as make_find_router
 from .stop_alerts import StopAlerts, make_notifier, make_router as make_stop_alerts_router
 from .systems import System
 from .tracker import Tracker
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     stop_alerts = StopAlerts(tracker, settings.config_dir, make_notifier(settings))
     metra_router = make_metra_router(tracker, commute, settings)
     metra_router.include_router(make_stop_alerts_router(stop_alerts))
+    metra_router.include_router(make_find_router(tracker))
     systems = [
         System("metra", "Metra", tracker, metra_router, live=settings.realtime_enabled),
         System("cta", "CTA 'L'", cta, make_cta_router(cta, cta_settings, settings, commute_leg, prefix=""),

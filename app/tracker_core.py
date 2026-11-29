@@ -26,7 +26,7 @@ from .tracker_helpers import (
     DELAY_EFFECTS, GPS_AT_STATION_M, GPS_MAX_OFF_ROUTE_M, STALE_VEHICLE_SECONDS,
     TRIP_OVER_AFTER_SECONDS, _is_delay_alert, _TripRT, is_schedule_change,
 )
-from .util import USER_AGENT, safe_url
+from .util import USER_AGENT, haversine_m, initial_bearing, safe_url
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,12 @@ class TrackerCore:
         self._last_rt_poll: float | None = None
         # trip_id -> GPS-based estimate for trains with a position but no trip update.
         self._gps: dict[str, dict] = {}
+        # Which way each vehicle is actually travelling, worked out from its own
+        # successive GPS fixes (Metra's "bearing" is the way the cab faces, and
+        # push-pull trains leave a terminal backwards). vehicle key -> degrees.
+        # _move_anchor: vehicle key -> (lat, lon, timestamp) it last moved from.
+        self._courses: dict[str, float] = {}
+        self._move_anchor: dict[str, tuple[float, float, int]] = {}
         # What was last written to history for each (day, trip, stop), so a
         # prediction that hasn't changed isn't written again every 30 s.
         self._recorded: dict[tuple, tuple] = {}
@@ -319,6 +325,8 @@ class TrackerCore:
         trip_updates = rtp.parse_trip_updates(updates) if updates is not None else self.rt.trip_updates
         alert_list = rtp.parse_alerts(alerts) if alerts is not None else self.rt.alerts
         self.rt.vehicles, self.rt.trip_updates, self.rt.alerts = vehicles, trip_updates, alert_list
+        if positions is not None:
+            self._update_courses(vehicles)
         self._trains_cache = None
         self._reindex_realtime()
         self._gps = self._gps_estimates(time.time())
@@ -329,6 +337,31 @@ class TrackerCore:
         except Exception:
             log.exception("Working out history rows failed")
             return []
+
+    COURSE_MIN_M = 40      # a train must move this far before its direction counts
+    COURSE_MAX_AGE = 180   # seconds: older than this, how it moved before no longer says much
+
+    def _update_courses(self, vehicles: list) -> None:
+        """Keep each vehicle's direction of travel up to date from its GPS fixes."""
+        seen = set()
+        for v in vehicles:
+            if not v.timestamp:
+                continue
+            seen.add(v.key)
+            anchor = self._move_anchor.get(v.key)
+            if anchor is None or v.timestamp - anchor[2] > self.COURSE_MAX_AGE:
+                # First fix, or it hasn't moved for a while: start again from here.
+                self._move_anchor[v.key] = (v.lat, v.lon, v.timestamp)
+                self._courses.pop(v.key, None)
+                continue
+            if v.timestamp <= anchor[2]:
+                continue
+            if haversine_m(anchor[0], anchor[1], v.lat, v.lon) >= self.COURSE_MIN_M:
+                self._courses[v.key] = initial_bearing(anchor[0], anchor[1], v.lat, v.lon)
+                self._move_anchor[v.key] = (v.lat, v.lon, v.timestamp)
+        for gone in set(self._move_anchor) - seen:
+            self._move_anchor.pop(gone, None)
+            self._courses.pop(gone, None)
 
     def _changed_rows(self, rows: list[tuple]) -> list[tuple]:
         """The rows that differ from what was last written. Most predictions

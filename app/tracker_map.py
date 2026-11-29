@@ -187,6 +187,8 @@ class MapQueries(StationQueries):
                 # Metres the GPS point was moved to sit on the drawn track (0 = shown as reported).
                 "snapped_m": snapped[2],
                 "bearing": v.bearing,
+                # Which way it's actually going (from its own fixes); None until it's seen moving.
+                "course": self._courses.get(v.key),
                 "delay": delay,
                 "delay_reason": (
                     self.delay_reason(trip_id or (v.trip.trip_id if v.trip else None), route_id, now)
@@ -244,6 +246,7 @@ class MapQueries(StationQueries):
                     "lat": lat,
                     "lon": lon,
                     "bearing": bearing,
+                    "course": bearing,  # along the trip's own line, so the way it's going
                     "delay": None,
                     "delay_reason": None,
                     "next_stop": s.stop_name(next_stop),

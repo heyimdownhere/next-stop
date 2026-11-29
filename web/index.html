@@ -69,6 +69,13 @@
         <button type="button" role="tab" id="tab-timetable" data-tab="timetable" aria-selected="false">Timetable</button>
         <button type="button" role="tab" id="tab-map" data-tab="map" aria-selected="false">Map</button>
       </nav>
+      <div class="find" id="find">
+        <button type="button" id="find-btn" class="find-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>
+          <span id="find-btn-text">Which train am I on?</span>
+        </button>
+        <div id="find-out" class="find-out" aria-live="polite" hidden></div>
+      </div>
       <div class="tt-head" id="tt-head" hidden>
         <div class="chip-bar" id="tt-chip-bar" role="tablist" aria-label="Line timetables">
           <div class="chip-pin" id="tt-line-pin"></div>
