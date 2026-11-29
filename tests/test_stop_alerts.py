@@ -195,6 +195,7 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["added"]["stop_name"] == "Central" and len(body["alerts"]) == 1
+    assert body["confirmation"] == "sent" and sa.notifier.sent[0][:2] == (topic, "Alert set: Central")
     assert c.get("/api/stop-alerts", headers=tablet).json()["alerts"] == []        # not the tablet's
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 0}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts", json={"trip_id": "nope", "stop_index": 1}, headers=phone).status_code == 404
@@ -207,7 +208,7 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert c.put("/api/stop-alerts/settings", json={"when": "previous"}, headers=phone).json()["settings"]["alerts"] == ["previous"]
     assert c.put("/api/stop-alerts/settings", json={"when": "sometimes"}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts/test", headers=phone).json() == {"sent": True}
-    assert sa.notifier.sent[0][:2] == (topic, "Next Stop test")
+    assert sa.notifier.sent[-1][:2] == (topic, "Next Stop test")
     assert c.post("/api/stop-alerts/new-topic", headers=phone).json()["subscribe"]["topic"] != topic
     assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=tablet).status_code == 404
     assert c.delete(f"/api/stop-alerts/{body['added']['id']}", headers=phone).json()["alerts"] == []
@@ -290,3 +291,23 @@ def test_a_second_alert_soon_after_the_first_isnt_held_back(tracker, tmp_path): 
     tracker.rt.vehicles = [_vehicle(41.95, -87.80, at(8, 11, 5), status=1, stop_id="C")]
     run(a.check(at(8, 11, 10)))                                                          # 10 s later: at Central
     assert a.notifier.titles() == ["Next stop: Central", "Now at Central"]
+
+
+# ---- the confirmation sent when an alert is set ---------------------------------------------
+def test_confirmation_names_the_train_stop_time_and_alerts(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous", "minutes", "arrived"], minutes=4)
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    title, msg = a.confirmation(w, dev, now=at(7, 50))
+    assert title == "Alert set: Central"
+    assert msg == ("Your train (L1) to Central, due at Central about 8:40 AM. You'll be alerted when it leaves "
+                   "Bravo, 4 min before and when it gets there.")
+    a.update_settings(dev, ["arrived"], None)
+    assert a.confirmation(w, dev, now=at(7, 50))[1].endswith("You'll be alerted when it gets there.")
+
+
+def test_alert_is_set_even_if_the_confirmation_fails(tracker, tmp_path, monkeypatch):  # noqa: F811
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="true")
+    main.app.state.stop_alerts.notifier = FakeNotifier(fail=True)
+    monkeypatch.setattr("app.stop_alerts.time.time", lambda: at(7, 50))
+    r = c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2}, headers={"X-Device-Id": PHONE})
+    assert r.status_code == 200 and r.json()["confirmation"] == "offline" and len(r.json()["alerts"]) == 1

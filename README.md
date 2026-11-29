@@ -123,7 +123,7 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 
 ### Stop alerts (Metra)
 
-- Tap 🔔 next to a stop in a train's sheet to get a phone notification before you get there. One stop per train; tap it again to cancel.
+- Tap 🔔 next to a stop in a train's sheet to get a phone notification before you get there. One stop per train; tap it again to cancel. Setting one sends a confirmation to ntfy straight away ("Alert set: Naperville", with the train, the time and which alerts will follow), which also shows your subscription works.
 - The **server** watches the train and sends the notification through [ntfy](https://ntfy.sh), so it arrives with the phone locked and the app closed. Nothing runs on the phone.
 - ⚙ Settings → Stop alerts sets which alerts you get (per device, any of the three): **Stop before** (the train has left the stop before yours), **Minutes** (1–30 minutes before your stop) and **Arrived** (Metra reports the train stopped at your station, or its GPS fix is within 200 m of it). New devices start with Stop before and Minutes. Alerts due at the same moment come as one notification. Once Arrived has gone out, the earlier ones aren't sent late.
 - Accuracy: "Stop before" goes by where Metra says the train is, so it's the dependable one. "Minutes" goes by Metra's live prediction and can be a minute out: the server checks every 15 seconds and Metra's data is up to 30 seconds old. For a train with no live data the time comes from the timetable, and the notification says so. "Arrived" uses Metra's vehicle reports, so it comes as soon as Metra's data shows the train there; the server checks every 15 seconds and Metra's data is up to 30 seconds old. With no position for the train it goes by Metra's predicted arrival time (or the timetable) and says so.
@@ -391,7 +391,7 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
 | `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |
 | `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
-| `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. |
+| `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. Sends a confirmation to the device's topic; `confirmation` is `"sent"` or why it wasn't. |
 | `DELETE /api/stop-alerts/{id}` | Cancel one. |
 | `PUT /api/stop-alerts/settings` | `{"alerts": ["previous", "minutes", "arrived"], "minutes": 1-30}` for this device: any of the three alerts. (The first version's `"when"` is still accepted.) |
 | `POST /api/stop-alerts/new-topic` | Give this device a new topic. |

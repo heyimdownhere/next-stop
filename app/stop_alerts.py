@@ -311,6 +311,25 @@ class StopAlerts:
         return [self.view(w, now) for w in sorted(mine, key=lambda w: w.created_at)]
 
     # -- watching -----------------------------------------------------------------------
+    def confirmation(self, w: Watch, device: Device, now: float | None = None) -> tuple[str, str]:
+        """The notification sent when an alert is set: which train, which stop, when,
+        and which alerts will follow. Also shows the ntfy subscription works."""
+        d = self.tracker.trip_detail(w.trip_id, now)
+        st = d["stops"][w.stop_index]
+        train = f"Train #{d['train']}" if d["train"] else "Your train"
+        line = f" ({d['route_short']})" if d.get("route_short") else ""
+        coming = []
+        if "previous" in device.alerts:
+            coming.append(f"when it leaves {d['stops'][w.stop_index - 1]['name']}")
+        if "minutes" in device.alerts:
+            coming.append(f"{device.minutes} min before")
+        if "arrived" in device.alerts:
+            coming.append("when it gets there")
+        listed = coming[0] if len(coming) == 1 else ", ".join(coming[:-1]) + " and " + coming[-1]
+        return (f"Alert set: {st['name']}",
+                f"{train}{line} to {d['destination'] or d['stops'][-1]['name']}, due at {st['name']} "
+                f"about {self._fmt(st['time'])}. You'll be alerted {listed}.")
+
     def _fmt(self, t: float) -> str:
         tz = self.tracker.static.tz if self.tracker.static else None
         return datetime.fromtimestamp(t, tz).strftime("%I:%M %p").lstrip("0")
@@ -526,9 +545,12 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return _json(state(device_or_400(x_device_id)))
 
     @r.post("/stop-alerts")
-    def add_alert(body: NewAlert, x_device_id: str | None = Header(None)):
+    async def add_alert(body: NewAlert, x_device_id: str | None = Header(None)):
         """Notify this device as `trip_id` nears its stop number `stop_index`
-        (as listed by /trip). One per train: a new one replaces the old."""
+        (as listed by /trip). One per train: a new one replaces the old.
+
+        A confirmation is sent to the device's topic straight away; `confirmation`
+        says whether it went ("sent") or why not. The alert is set either way."""
         device = device_or_400(x_device_id)
         if alerts.notifier is None:
             raise HTTPException(409, OFF)
@@ -540,7 +562,14 @@ def make_router(alerts: StopAlerts) -> APIRouter:
             raise HTTPException(404, f"Unknown train {body.trip_id!r}")
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return _json({**state(device), "added": alerts.view(w)})
+        try:
+            title, message = alerts.confirmation(w, device)
+            await alerts.notifier.send(device.topic, title, message, tags=("bell",), urgent=False)
+            confirmation = "sent"
+        except Exception as exc:  # noqa: BLE001  (the alert is set; only the confirmation failed)
+            confirmation = str(exc) or exc.__class__.__name__
+            log.warning("Stop alert confirmation not sent: %s", confirmation)
+        return _json({**state(device), "added": alerts.view(w), "confirmation": confirmation})
 
     @r.delete("/stop-alerts/{watch_id}")
     def remove_alert(watch_id: str, x_device_id: str | None = Header(None)):
