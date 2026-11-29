@@ -342,18 +342,18 @@
           <p class="hint">Only this device's alerts go to this topic. Anyone who knows the topic can read them, so keep it to yourself. <button type="button" id="sa-new-topic" class="link-btn">New topic</button></p>
         </div>
         <fieldset class="seg-field">
-          <legend>Alert me</legend>
+          <legend>Alert me (pick any)</legend>
           <div class="seg">
-            <label><input type="radio" name="saWhen" value="both"><span>Both</span></label>
-            <label><input type="radio" name="saWhen" value="previous"><span>Stop before</span></label>
-            <label><input type="radio" name="saWhen" value="minutes"><span>Minutes</span></label>
+            <label><input type="checkbox" name="saAlert" value="previous"><span>Stop before</span></label>
+            <label><input type="checkbox" name="saAlert" value="minutes"><span>Minutes</span></label>
+            <label><input type="checkbox" name="saAlert" value="arrived"><span>Arrived</span></label>
           </div>
           <label class="count-custom" id="sa-minutes-wrap">
             <span>Minutes before my stop</span>
             <input type="number" id="sa-minutes" min="1" max="30" step="1" inputmode="numeric">
             <span class="hint">1–30</span>
           </label>
-          <p class="hint"><b>Stop before</b>: when the train leaves the stop before yours. <b>Minutes before</b>: when it's that close to your stop, by Metra's live times. With no live data for a train the alert goes by the timetable, and says so.</p>
+          <p class="hint"><b>Stop before</b>: when the train leaves the stop before yours. <b>Minutes</b>: when it's that close to your stop, by Metra's live times. <b>Arrived</b>: when Metra reports the train stopped at your station, or its GPS puts it there. With no live data for a train these go by the timetable, and say so.</p>
         </fieldset>
         <ul id="stop-alerts-list" class="sa-list"></ul>
         <p class="small muted">Sending through <span id="stop-alerts-to"></span>. This device: <code id="sa-device"></code></p>

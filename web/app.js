@@ -1827,8 +1827,8 @@
   }
   const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
   function stopAlertWhen(st) {
-    const m = `${st.minutes} min before`;
-    return st.when === "previous" ? "when it leaves the stop before" : st.when === "minutes" ? m : `stop before + ${m}`;
+    const names = { previous: "stop before", minutes: `${st.minutes} min before`, arrived: "on arrival" };
+    return (st.alerts || []).map((k) => names[k]).filter(Boolean).join(" + ");
   }
   async function loadStopAlerts() {
     try {
@@ -1889,10 +1889,10 @@
     $("sa-topic").value = sub.topic || "";
     $("sa-app-link").href = sub.app_url || "#";
     $("sa-web-link").href = sub.web_url || "#";
-    document.querySelectorAll("#stop-alerts-form input[name=saWhen]").forEach((r) => { r.checked = r.value === sa.settings.when; });
+    document.querySelectorAll("#stop-alerts-form input[name=saAlert]").forEach((r) => { r.checked = sa.settings.alerts.includes(r.value); });
     const mins = $("sa-minutes");
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
-    $("sa-minutes-wrap").hidden = sa.settings.when === "previous";
+    $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
     $("stop-alerts-list").innerHTML = sa.alerts.length
       ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
           <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
@@ -1907,7 +1907,11 @@
     if (data) { stopAlerts.data = data; stopAlertsChanged(); }
   }
   $("stop-alerts-form").addEventListener("change", (e) => {
-    if (e.target.name === "saWhen") saveStopAlertSettings({ when: e.target.value });
+    if (e.target.name === "saAlert") {
+      const chosen = [...document.querySelectorAll("#stop-alerts-form input[name=saAlert]:checked")].map((r) => r.value);
+      if (!chosen.length) { toast("Keep at least one alert on."); e.target.checked = true; return; }
+      saveStopAlertSettings({ alerts: chosen });
+    }
     else if (e.target.id === "sa-minutes") {
       const m = Math.round(Number(e.target.value));
       if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
