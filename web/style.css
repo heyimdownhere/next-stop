@@ -1056,3 +1056,19 @@ body.schedule-open .layout, body.schedule-open .topbar, body.schedule-open #aler
 .lt-full { margin-top: 8px; min-height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .lt-full:hover { border-color: var(--accent); }
 body.sys-cta .lt-full { display: none; }
+
+/* stop alerts: the bell next to each stop in a train's list, and the settings card */
+.ts-bell {
+  flex: none; width: 32px; height: 32px; margin: -4px -6px -4px 0; border-radius: 50%; border: 1px solid transparent;
+  background: none; font-size: 15px; line-height: 1; cursor: pointer; padding: 0; opacity: .35; filter: grayscale(1);
+}
+.ts-bell:hover, .ts-bell:focus-visible { opacity: .8; border-color: var(--border); }
+.ts-bell.on { opacity: 1; filter: none; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ts-bell-gap { flex: none; width: 26px; }
+.ts-alert { margin-top: 10px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.link-btn { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; }
+.sa-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.sa-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#stop-alerts-form { display: flex; flex-direction: column; gap: 12px; }
+#stop-alerts-form[hidden], #stop-alerts-off[hidden] { display: none; }
+#stop-alerts-card[hidden] { display: none; }

@@ -94,11 +94,12 @@
 
   // Changing settings. If the server has an ADMIN_TOKEN, ask for it once and keep it on this device.
   const TOKEN_KEY = "nextstop.adminToken";
-  async function putJson(path, values) {
+  const putJson = (path, values) => sendJson("PUT", path, values);
+  async function sendJson(method, path, values) {
     const send = () => fetch(path, {
-      method: "PUT",
+      method,
       headers: { "Content-Type": "application/json", "X-Admin-Token": localStorage.getItem(TOKEN_KEY) || "" },
-      body: JSON.stringify(values),
+      body: values === undefined ? undefined : JSON.stringify(values),
     });
     let r = await send();
     if (r.status === 401) {
@@ -1357,6 +1358,7 @@
     }
     clearInterval(sheet.timer);
     sheet.timer = setInterval(loadTrip, 30000);
+    if (!CTA.isTrip(tripId)) loadStopAlerts();  // redraws the sheet when it arrives
     await loadTrip();
   }
   async function loadTrip() {
@@ -1371,6 +1373,9 @@
     if (sheet.trip !== id) return;
     sheet.data = d;
     renderTrip(d);
+    // An alert that has fired and finished disappears from the server's list: keep the sheet in step.
+    const sa = stopAlerts.data;
+    if (sa && sa.alerts.some((a) => a.trip_id === id)) loadStopAlerts();
   }
   function closeTrip(fromHistory) {
     if ($("trip-sheet").hidden || sheet.mode === "closed") return;
@@ -1413,9 +1418,21 @@
         cell("Status", status), cell("Arrives", esc(fmtTime(last.time)))];
     }
     const pill = d.live ? '<span class="ts-live">Live</span>' : d.tracking ? '<span class="ts-live gps">GPS</span>' : "";
+    const sa = stopAlerts.data;
+    const canAlert = !d.cta && sa && sa.configured && !d.cancelled;
+    const mineAlert = sa ? sa.alerts.find((a) => a.trip_id === d.trip_id) : null;
+    const alertable = (st, i) => canAlert && i > 0 && !st.passed && !st.skipped;
+    let alertLine = "";
+    if (mineAlert) {
+      const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
+      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(sa.settings))})</span>${err}
+        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></div>`;
+    } else if (canAlert && d.stops.some(alertable)) {
+      alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
+    }
     $("ts-head").innerHTML = `<div class="ts-title">${chip(d.route_short, d.color, d.text_color)}
         <b id="ts-title">${d.train ? `#${esc(d.train)} ` : ""}to ${esc(d.destination || last.name)}</b>${pill}</div>
-      <div class="ts-sum">${cells.join("")}</div>`;
+      <div class="ts-sum">${cells.join("")}</div>${alertLine}`;
     const home = (d.cta ? CTA.profile() : state.home) || {};
     const tag = (st) => st.station_id && st.station_id === home.home_station ? '<span class="ts-tag home">Home</span>'
       : st.station_id && st.station_id === home.work_station ? '<span class="ts-tag work">Work</span>' : "";
@@ -1427,7 +1444,11 @@
       const cls = [st.passed ? "passed" : "", i === ni ? "next" : "", tag(st) ? "mine" : "", st.skipped ? "skipped" : ""].filter(Boolean).join(" ");
       const t = st.skipped ? '<span class="muted">Skipped</span>'
         : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : tc(st.scheduled, st.time);
-      rows.push(`<li class="ts-st ${cls}"><span class="ts-dot"></span><span class="ts-nm">${esc(st.name)}${tag(st)}</span><span class="ts-t">${t}</span></li>`);
+      const on = mineAlert && mineAlert.stop_index === i;
+      const bell = alertable(st, i) || on
+        ? `<button type="button" class="ts-bell${on ? " on" : ""}" data-alert-stop="${i}" aria-pressed="${on}" aria-label="${on ? "Cancel the alert" : "Alert me before"} ${esc(st.name)}">🔔</button>`
+        : canAlert ? '<span class="ts-bell-gap"></span>' : "";
+      rows.push(`<li class="ts-st ${cls}"><span class="ts-dot"></span><span class="ts-nm">${esc(st.name)}${tag(st)}</span><span class="ts-t">${t}</span>${bell}</li>`);
       if (d.running && ni != null && i === ni - 1) {
         const age = d.position_at ? Math.max(0, Math.round(now - d.position_at)) : null;
         const src = d.source_note ? d.source_note : age != null ? `Metra GPS · ${age < 60 ? `${age}s` : `${Math.round(age / 60)} min`} ago` : d.live ? "From Metra's predictions" : "Estimated from the schedule";
@@ -1640,6 +1661,92 @@
     if (pickersOpen) $(CTA.active() ? "cta-from" : "station-input").focus();
   });
 
+  // ---------- stop alerts: a phone notification (ntfy) as your train nears your stop ----------
+  // The server watches the train and sends the notification, so it arrives with the app closed.
+  const stopAlerts = { data: null };
+  function stopAlertWhen(st) {
+    const m = `${st.minutes} min before`;
+    return st.when === "previous" ? "when it leaves the stop before" : st.when === "minutes" ? m : `stop before + ${m}`;
+  }
+  async function loadStopAlerts() {
+    try { stopAlerts.data = await api("/api/stop-alerts"); } catch (e) { return; }
+    stopAlertsChanged();
+  }
+  function stopAlertsChanged() {
+    if (sheet.data && sheet.trip === sheet.data.trip_id && !$("trip-sheet").hidden) renderTrip(sheet.data);
+    if (!$("settings-page").hidden) fillStopAlerts();
+  }
+  async function stopAlertRequest(method, path, body) {
+    let r;
+    try { r = await sendJson(method, path, body); } catch (e) { toast("Couldn't reach the server."); return null; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
+    return data;
+  }
+  async function toggleStopAlert(i) {
+    const d = sheet.data, sa = stopAlerts.data;
+    if (!d || !sa) return;
+    const cur = sa.alerts.find((a) => a.trip_id === d.trip_id);
+    let data;
+    if (cur && cur.stop_index === i) {
+      data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(cur.id)}`);
+      if (data) toast("Stop alert cancelled.");
+    } else {
+      data = await stopAlertRequest("POST", "/api/stop-alerts", { trip_id: d.trip_id, stop_index: i });
+      if (data) toast(`You'll get a phone alert before ${d.stops[i].name}.`);
+    }
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
+  }
+  async function cancelStopAlert(id) {
+    const data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(id)}`);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("Stop alert cancelled."); }
+  }
+  $("ts-tl").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-alert-stop]");
+    if (b) toggleStopAlert(Number(b.dataset.alertStop));
+  });
+  $("ts-head").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-cancel-alert]");
+    if (b) cancelStopAlert(b.dataset.cancelAlert);
+  });
+  function fillStopAlerts() {
+    const sa = stopAlerts.data;
+    const card = $("stop-alerts-card");
+    if (!sa) { card.hidden = true; return; }
+    card.hidden = false;
+    $("stop-alerts-off").hidden = sa.configured;
+    $("stop-alerts-form").hidden = !sa.configured;
+    if (!sa.configured) return;
+    $("stop-alerts-to").textContent = sa.sends_to;
+    document.querySelectorAll("#stop-alerts-form input[name=saWhen]").forEach((r) => { r.checked = r.value === sa.settings.when; });
+    const mins = $("sa-minutes");
+    if (document.activeElement !== mins) mins.value = sa.settings.minutes;
+    $("sa-minutes-wrap").hidden = sa.settings.when === "previous";
+    $("stop-alerts-list").innerHTML = sa.alerts.length
+      ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
+          <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
+      : '<li class="muted">None set. Open a train and tap 🔔 next to your stop.</li>';
+  }
+  $("stop-alerts-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-cancel-alert]");
+    if (b) cancelStopAlert(b.dataset.cancelAlert);
+  });
+  async function saveStopAlertSettings(values) {
+    const data = await stopAlertRequest("PUT", "/api/stop-alerts/settings", values);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
+  }
+  $("stop-alerts-form").addEventListener("change", (e) => {
+    if (e.target.name === "saWhen") saveStopAlertSettings({ when: e.target.value });
+    else if (e.target.id === "sa-minutes") {
+      const m = Math.round(Number(e.target.value));
+      if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
+      else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
+    }
+  });
+  $("sa-test").addEventListener("click", async () => {
+    if (await stopAlertRequest("POST", "/api/stop-alerts/test")) toast("Test sent. Check your phone.");
+  });
+
   // ---------- settings page (#settings, so the phone's back button closes it) ----------
   function openSettings() {
     if (location.hash !== "#settings") location.hash = "settings";
@@ -1655,6 +1762,8 @@
     if (on) {
       document.body.classList.add("settings-open");
       fillSettings();
+      fillStopAlerts();
+      loadStopAlerts();
       window.scrollTo(0, 0);
       enter(page);
     } else {
