@@ -16,7 +16,7 @@ it's moving). Every running train is compared with it:
 
 The answer is "high" when one train clearly fits, "low" when several could
 (typically trains standing side by side in a downtown terminal), and "none"
-when no running train is near. The location isn't stored or logged.
+("Not on a train") when no running train is near. The location isn't stored or logged.
 """
 
 from __future__ import annotations
@@ -91,9 +91,9 @@ def locate(tracker: Tracker, lat: float, lon: float, accuracy: float = 50.0,
 
     if confidence == "none":
         if nearest is None:
-            message = "No Metra trains are running right now."
+            message = "Not on a train. No Metra trains are running right now."
         else:
-            message = f"No Metra train is near you. The nearest running train is {_far(nearest)} away."
+            message = f"Not on a train. The nearest running Metra train is {_far(nearest)} away."
             if wrong_way:
                 message += " A train heading the other way passed close by."
     elif confidence == "high":

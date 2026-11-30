@@ -93,6 +93,36 @@ def test_both_alerts_fire_and_combine_when_due_together(tracker, tmp_path):  # n
     assert a.notifier.titles() == ["Next stop: Central", "Central in about 2 min"]
 
 
+def test_stops_away_alert_counts_down_at_every_stop(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["stops"])
+    a.update_settings(dev, None, None, stops=2)
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    title, msg = a.confirmation(w, dev, now=at(7, 50))
+    assert "from 2 stops out, as it leaves each stop" in msg
+    run(a.check(at(7, 59, 30)))       # still at Alpha: 3 stops to go, more than 2
+    assert a.notifier.sent == []
+    run(a.check(at(8, 1)))            # left Alpha: Bravo, then Central
+    assert a.notifier.titles() == ["2 stops to Central"]
+    assert "has left Alpha. Next: Bravo." in a.notifier.sent[0][2]
+    run(a.check(at(8, 5)))
+    assert len(a.notifier.sent) == 1  # once per stop
+    run(a.check(at(8, 11)))           # left Bravo: Central is next
+    assert a.notifier.titles() == ["2 stops to Central", "Next stop: Central"]
+    assert sorted(w.sent) == ["previous", "stops:1", "stops:2"]
+
+
+def test_stops_away_starts_at_the_current_count_and_shares_next_stop(tracker, tmp_path):  # noqa: F811
+    # Set late (already 2 stops out with a 5-stop setting): only the current count goes out,
+    # and with "Stop before" also on, "next stop" comes once, not twice.
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous", "stops"])
+    a.update_settings(dev, None, None, stops=5)
+    a.add(dev, "t-0800", 2, now=at(8, 1))
+    run(a.check(at(8, 2)))
+    run(a.check(at(8, 11)))
+    run(a.check(at(8, 12)))
+    assert a.notifier.titles() == ["2 stops to Central", "Next stop: Central"]
+
+
 def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  # noqa: F811
     a, phone = _alerts(tracker, tmp_path, alerts=["previous"])
     tablet = a.device(TABLET)
@@ -177,7 +207,7 @@ def test_on_unless_turned_off(tmp_path):
 def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="false")
     r = c.get("/api/stop-alerts", headers={"X-Device-Id": PHONE}).json()
-    assert r["configured"] is False and r["settings"] == {"alerts": ["previous", "minutes"], "minutes": 3}
+    assert r["configured"] is False and r["settings"] == {"alerts": ["previous", "minutes"], "minutes": 3, "stops": 3}
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2},
                   headers={"X-Device-Id": PHONE}).status_code == 409
 
@@ -200,7 +230,10 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 0}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts", json={"trip_id": "nope", "stop_index": 1}, headers=phone).status_code == 404
     r = c.put("/api/stop-alerts/settings", json={"alerts": ["arrived", "minutes"], "minutes": 7}, headers=phone).json()
-    assert r["settings"] == {"alerts": ["minutes", "arrived"], "minutes": 7}
+    assert r["settings"] == {"alerts": ["minutes", "arrived"], "minutes": 7, "stops": 3}
+    r = c.put("/api/stop-alerts/settings", json={"alerts": ["stops"], "stops": 4}, headers=phone).json()
+    assert r["settings"]["alerts"] == ["stops"] and r["settings"]["stops"] == 4
+    assert c.put("/api/stop-alerts/settings", json={"stops": 11}, headers=phone).status_code == 422
     assert c.get("/api/stop-alerts", headers=tablet).json()["settings"]["alerts"] == ["previous", "minutes"]
     assert c.put("/api/stop-alerts/settings", json={"alerts": []}, headers=phone).status_code == 400
     assert c.put("/api/stop-alerts/settings", json={"alerts": ["soon"]}, headers=phone).status_code == 422
@@ -231,7 +264,7 @@ def test_arrived_when_metra_reports_the_train_stopped_at_the_station(tracker, tm
     run(a.check(at(8, 39, 10)))
     to, title, msg = a.notifier.sent[0]
     assert title == "Now at Central" and "Metra reports it stopped there" in msg
-    assert sorted(w.sent) == ["arrived", "minutes", "previous"]
+    assert sorted(w.sent) == ["arrived", "minutes", "previous", "stops:0"]
     run(a.check(at(8, 39, 40)))
     assert len(a.notifier.sent) == 1                                                     # once only
 
