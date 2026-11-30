@@ -1103,3 +1103,11 @@ body.sys-cta .find { display: none; }
 .find-list li { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer; min-height: 44px; }
 .find-list li:hover, .find-list li:focus-visible { border-color: var(--accent); outline: none; }
 .find-list .find-txt { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* stop alerts: a switch line, and the trip sheet's per-train editor */
+.check-row { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.ts-alert-edit { margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ts-alert-edit .seg span { font-size: 13px; padding: 7px 4px; }
+.ts-alert-nums { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 14px; }
+.ts-alert-nums input[type=number] { width: 4em; margin-left: 4px; }
+.ts-alert-edit .hint { margin: 0; font-size: 12px; color: var(--muted); }

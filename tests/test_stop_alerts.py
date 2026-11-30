@@ -123,6 +123,56 @@ def test_stops_away_starts_at_the_current_count_and_shares_next_stop(tracker, tm
     assert a.notifier.titles() == ["2 stops to Central", "Next stop: Central"]
 
 
+def test_delay_updates_come_when_the_train_gets_5_min_later(tracker, tmp_path):  # noqa: F811
+    from tests.test_tracker import _apply, _tu
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    assert w.told_delay is None                               # no live data when set
+    _apply(tracker, [_tu("t-0800", [("A", 120)])])
+    run(a.check(at(7, 51)))
+    assert a.notifier.sent == []                              # 2 min: not news
+    _apply(tracker, [_tu("t-0800", [("A", 600)])])
+    run(a.check(at(7, 52)))
+    assert a.notifier.titles() == ["Your train now 10 min late"]
+    assert "Due at Central about 8:50 AM (timetable 8:40 AM)" in a.notifier.sent[0][2]
+    _apply(tracker, [_tu("t-0800", [("A", 780)])])
+    run(a.check(at(7, 53)))
+    assert len(a.notifier.sent) == 1                          # 3 more minutes: not yet
+    _apply(tracker, [_tu("t-0800", [("A", 960)])])
+    run(a.check(at(7, 54)))
+    assert a.notifier.titles()[-1].endswith("now 16 min late (was 10)")
+    _apply(tracker, [_tu("t-0800", [("A", 0)])])
+    run(a.check(at(7, 55)))
+    assert a.notifier.titles()[-1].endswith("back on time")
+    assert w.sent == []                                       # the stop alerts are still to come
+
+
+def test_delay_updates_can_be_turned_off(tracker, tmp_path):  # noqa: F811
+    from tests.test_tracker import _apply, _tu
+    a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
+    a.update_settings(dev, None, None, delays=False)
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    _apply(tracker, [_tu("t-0800", [("A", 900)])])
+    run(a.check(at(7, 51)))
+    assert a.notifier.sent == []
+
+
+def test_one_alert_can_have_its_own_settings(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["minutes"], minutes=3)
+    w = a.add(dev, "t-0800", 2, now=at(7, 50))
+    a.update_watch(dev, w.id, alerts=["stops"], stops=2)
+    assert dev.alerts == ["minutes"]                          # the device's own are untouched
+    v = a.view(w, now=at(7, 50))
+    assert v["custom"] and v["settings"]["alerts"] == ["stops"] and v["settings"]["stops"] == 2
+    assert "from 2 stops out" in a.confirmation(w, dev, now=at(7, 50))[1]
+    run(a.check(at(8, 1)))
+    assert a.notifier.titles() == ["2 stops to Central"]
+    with pytest.raises(KeyError):
+        a.update_watch(a.device(TABLET), w.id, minutes=5)    # not the tablet's alert
+    a.update_watch(dev, w.id, reset=True)
+    assert not w.custom and a.view(w)["settings"]["alerts"] == ["minutes"]
+
+
 def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  # noqa: F811
     a, phone = _alerts(tracker, tmp_path, alerts=["previous"])
     tablet = a.device(TABLET)
@@ -207,7 +257,7 @@ def test_on_unless_turned_off(tmp_path):
 def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="false")
     r = c.get("/api/stop-alerts", headers={"X-Device-Id": PHONE}).json()
-    assert r["configured"] is False and r["settings"] == {"alerts": ["previous", "minutes"], "minutes": 3, "stops": 3}
+    assert r["configured"] is False and r["settings"] == {"alerts": ["previous", "minutes"], "minutes": 3, "stops": 3, "delays": True}
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2},
                   headers={"X-Device-Id": PHONE}).status_code == 409
 
@@ -230,10 +280,17 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 0}, headers=phone).status_code == 422
     assert c.post("/api/stop-alerts", json={"trip_id": "nope", "stop_index": 1}, headers=phone).status_code == 404
     r = c.put("/api/stop-alerts/settings", json={"alerts": ["arrived", "minutes"], "minutes": 7}, headers=phone).json()
-    assert r["settings"] == {"alerts": ["minutes", "arrived"], "minutes": 7, "stops": 3}
+    assert r["settings"] == {"alerts": ["minutes", "arrived"], "minutes": 7, "stops": 3, "delays": True}
     r = c.put("/api/stop-alerts/settings", json={"alerts": ["stops"], "stops": 4}, headers=phone).json()
     assert r["settings"]["alerts"] == ["stops"] and r["settings"]["stops"] == 4
     assert c.put("/api/stop-alerts/settings", json={"stops": 11}, headers=phone).status_code == 422
+    assert c.put("/api/stop-alerts/settings", json={"delays": False}, headers=phone).json()["settings"]["delays"] is False
+    wid = body["added"]["id"]
+    r = c.put(f"/api/stop-alerts/{wid}", json={"alerts": ["arrived"]}, headers=phone).json()
+    assert r["alerts"][0]["custom"] and r["alerts"][0]["settings"]["alerts"] == ["arrived"]
+    assert r["settings"]["alerts"] == ["stops"]                                   # the device's own
+    assert c.put(f"/api/stop-alerts/{wid}", json={"minutes": 5}, headers=tablet).status_code == 404
+    assert c.put(f"/api/stop-alerts/{wid}", json={"reset": True}, headers=phone).json()["alerts"][0]["custom"] is False
     assert c.get("/api/stop-alerts", headers=tablet).json()["settings"]["alerts"] == ["previous", "minutes"]
     assert c.put("/api/stop-alerts/settings", json={"alerts": []}, headers=phone).status_code == 400
     assert c.put("/api/stop-alerts/settings", json={"alerts": ["soon"]}, headers=phone).status_code == 422
@@ -333,9 +390,9 @@ def test_confirmation_names_the_train_stop_time_and_alerts(tracker, tmp_path):  
     title, msg = a.confirmation(w, dev, now=at(7, 50))
     assert title == "Alert set: Central"
     assert msg == ("Your train (L1) to Central, due at Central about 8:40 AM. You'll be alerted when it leaves "
-                   "Bravo, 4 min before and when it gets there.")
+                   "Bravo, 4 min before and when it gets there. You'll also hear if it gets 5+ min later.")
     a.update_settings(dev, ["arrived"], None)
-    assert a.confirmation(w, dev, now=at(7, 50))[1].endswith("You'll be alerted when it gets there.")
+    assert a.confirmation(w, dev, now=at(7, 50))[1].endswith("You'll be alerted when it gets there. You'll also hear if it gets 5+ min later.")
 
 
 def test_alert_is_set_even_if_the_confirmation_fails(tracker, tmp_path, monkeypatch):  # noqa: F811

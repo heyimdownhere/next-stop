@@ -330,7 +330,7 @@
 
     <section class="settings-card" id="stop-alerts-card" hidden>
       <div class="card-head"><h3>Stop alerts</h3><span class="muted small">This device</span></div>
-      <p class="muted small">A notification on your phone as your Metra train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed.</p>
+      <p class="muted small">A notification on your phone as your Metra train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed. These are your usual settings; <b>Change</b> on an alert sets different ones for that train only.</p>
       <div id="stop-alerts-off" hidden>
         <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>
       </div>
@@ -359,6 +359,7 @@
             <input type="number" id="sa-minutes" min="1" max="30" step="1" inputmode="numeric">
             <span class="hint">1–30</span>
           </label>
+          <label class="check-row"><input type="checkbox" id="sa-delays"><span>Delay updates: tell me if the train gets 5+ min later (or earlier)</span></label>
           <p class="hint"><b>Stop before</b>: when the train leaves the stop before yours. <b>Stops away</b>: when it's that many stops from yours, then again as it leaves every stop after (3 stops to go, 2, next stop). <b>Minutes</b>: when it's that close to your stop, by Metra's live times. <b>Arrived</b>: when Metra reports the train stopped at your station, or its GPS puts it there. With no live data for a train these go by the timetable, and say so.</p>
         </fieldset>
         <ul id="stop-alerts-list" class="sa-list"></ul>

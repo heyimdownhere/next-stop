@@ -1445,8 +1445,11 @@
     let alertLine = "";
     if (mineAlert) {
       const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
-      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(sa.settings))})</span>${err}
-        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></div>`;
+      const eff = mineAlert.settings || sa.settings;
+      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(eff))}${mineAlert.custom ? ", this train only" : ""})</span>${err}
+        <span><button type="button" class="link-btn" data-edit-alert="${esc(mineAlert.id)}" aria-expanded="${stopAlerts.editing === mineAlert.id}">Change</button>
+        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></span></div>
+        ${stopAlerts.editing === mineAlert.id ? alertEditorHtml(mineAlert, eff) : ""}`;
     } else if (canAlert && d.stops.some(alertable)) {
       alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
     }
@@ -1792,7 +1795,7 @@
 
   // ---------- stop alerts: a phone notification (ntfy) as your train nears your stop ----------
   // The server watches the train and sends the notification, so it arrives with the app closed.
-  const stopAlerts = { data: null };
+  const stopAlerts = { data: null, editing: null };
 
   // This device's id: a fingerprint of the device itself (hardware, screen, browser, language,
   // time zone, how it draws text), worked out once and then kept in this browser's storage.
@@ -1849,6 +1852,23 @@
     return id;
   }
   const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
+  // The trip sheet's "Change": this one alert's own settings, on top of the device's.
+  function alertEditorHtml(a, eff) {
+    const box = (k, label) => `<label><input type="checkbox" name="saOne" value="${k}"${eff.alerts.includes(k) ? " checked" : ""}><span>${label}</span></label>`;
+    return `<div class="ts-alert-edit" data-watch="${esc(a.id)}">
+      <div class="seg">${box("previous", "Stop before")}${box("stops", "Stops away")}${box("minutes", "Minutes")}${box("arrived", "Arrived")}</div>
+      <div class="ts-alert-nums">
+        ${eff.alerts.includes("stops") ? `<label>Stops <input type="number" name="saOneStops" min="1" max="10" value="${eff.stops}" inputmode="numeric"></label>` : ""}
+        ${eff.alerts.includes("minutes") ? `<label>Minutes <input type="number" name="saOneMinutes" min="1" max="30" value="${eff.minutes}" inputmode="numeric"></label>` : ""}
+        <label class="check-row"><input type="checkbox" name="saOneDelays"${eff.delays ? " checked" : ""}><span>Delay updates</span></label>
+      </div>
+      <p class="hint">For this train only.${a.custom ? ' <button type="button" class="link-btn" data-reset-alert="1">Use my usual settings</button>' : ""}</p>
+    </div>`;
+  }
+  async function saveOneAlert(id, values) {
+    const data = await stopAlertRequest("PUT", `/api/stop-alerts/${encodeURIComponent(id)}`, values);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
+  }
   function stopAlertWhen(st) {
     const names = { previous: "stop before", stops: `from ${st.stops} stops out`, minutes: `${st.minutes} min before`, arrived: "on arrival" };
     return (st.alerts || []).map((k) => names[k]).filter(Boolean).join(" + ");
@@ -1900,7 +1920,33 @@
   });
   $("ts-head").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cancel-alert]");
-    if (b) cancelStopAlert(b.dataset.cancelAlert);
+    if (b) { stopAlerts.editing = null; cancelStopAlert(b.dataset.cancelAlert); return; }
+    const ed = e.target.closest("[data-edit-alert]");
+    if (ed) {
+      stopAlerts.editing = stopAlerts.editing === ed.dataset.editAlert ? null : ed.dataset.editAlert;
+      stopAlertsChanged();
+      return;
+    }
+    const reset = e.target.closest("[data-reset-alert]");
+    if (reset) saveOneAlert(reset.closest("[data-watch]").dataset.watch, { reset: true });
+  });
+  $("ts-head").addEventListener("change", (e) => {
+    const box = e.target.closest("[data-watch]");
+    if (!box) return;
+    const id = box.dataset.watch;
+    if (e.target.name === "saOne") {
+      const chosen = [...box.querySelectorAll("input[name=saOne]:checked")].map((r) => r.value);
+      if (!chosen.length) { toast("Keep at least one alert on."); e.target.checked = true; return; }
+      saveOneAlert(id, { alerts: chosen });
+    } else if (e.target.name === "saOneDelays") {
+      saveOneAlert(id, { delays: e.target.checked });
+    } else if (e.target.name === "saOneStops" || e.target.name === "saOneMinutes") {
+      const n = Math.round(Number(e.target.value));
+      const stopsField = e.target.name === "saOneStops";
+      const max = stopsField ? 10 : 30;
+      if (n >= 1 && n <= max) saveOneAlert(id, stopsField ? { stops: n } : { minutes: n });
+      else { toast(`Pick 1 to ${max}.`); stopAlertsChanged(); }
+    }
   });
   function fillStopAlerts() {
     const sa = stopAlerts.data;
@@ -1920,11 +1966,12 @@
     const mins = $("sa-minutes");
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
     $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
+    $("sa-delays").checked = sa.settings.delays !== false;
     const stops = $("sa-stops");
     if (document.activeElement !== stops) stops.value = sa.settings.stops;
     $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
     $("stop-alerts-list").innerHTML = sa.alerts.length
-      ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
+      ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.custom ? ` <span class="muted small">(${esc(stopAlertWhen(a.settings))})</span>` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
           <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
       : '<li class="muted">None set. Open a train and tap 🔔 next to your stop.</li>';
   }
@@ -1947,6 +1994,7 @@
       if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
       else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
     }
+    else if (e.target.id === "sa-delays") saveStopAlertSettings({ delays: e.target.checked });
     else if (e.target.id === "sa-stops") {
       const n = Math.round(Number(e.target.value));
       if (n >= 1 && n <= 10) saveStopAlertSettings({ stops: n });

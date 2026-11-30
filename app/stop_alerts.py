@@ -10,7 +10,12 @@ live data the boards use, and sends a notification:
   - "minutes":  when it's about N minutes from your stop,
   - "arrived":  when Metra's data shows the train at your station,
 
-any of them, as each device chooses.
+any of them, as each device chooses. On top of those, if Metra's live data
+shows the train getting DELAY_STEP or more later (or earlier) than when you
+were last told, a delay update is sent ("delays", on unless turned off).
+
+Each alert can have its own settings, overriding the device's for that train
+only (PUT /stop-alerts/{id}).
 
 Nothing runs on the phone, so alerts arrive with the screen locked and the app
 closed.
@@ -37,7 +42,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -65,6 +70,7 @@ DEFAULT_MINUTES = 3
 MAX_MINUTES = 30
 DEFAULT_STOPS = 3
 MAX_STOPS = 10
+DELAY_STEP = 300          # s: a delay change this big is news
 CHECK_EVERY = 15          # seconds between looks at the watched trains
 RETRY_AFTER = 30          # seconds before a failed notification is tried again
 MAX_WATCHES = 20          # per device
@@ -151,6 +157,7 @@ class Device:
     alerts: list[str] = field(default_factory=lambda: list(DEFAULT_ALERTS))  # some of ALERT_KINDS
     minutes: int = DEFAULT_MINUTES
     stops: int = DEFAULT_STOPS        # "stops": start this many stops from yours
+    delays: bool = True               # delay updates
     last_seen: float = 0.0
 
 
@@ -166,6 +173,16 @@ class Watch:
     sent: list[str] = field(default_factory=list)  # "previous", "minutes", "stops:3", ...
     last_error: str | None = None
     last_try: float = 0.0
+    told_delay: int | None = None     # the delay (s) last told, or at the start; None: on time
+    # This alert's own settings; None: the device's.
+    alerts: list[str] | None = None
+    minutes: int | None = None
+    stops: int | None = None
+    delays: bool | None = None
+
+    @property
+    def custom(self) -> bool:
+        return any(x is not None for x in (self.alerts, self.minutes, self.stops, self.delays))
 
 
 def _from_dict(cls, row: dict):
@@ -248,12 +265,18 @@ class StopAlerts:
             self._save_devices()
         return device
 
+    @staticmethod
+    def _clean_alerts(alerts: list[str] | None) -> list[str] | None:
+        if alerts is None:
+            return None
+        alerts = [k for k in ALERT_KINDS if k in alerts]
+        if not alerts:
+            raise ValueError("Pick at least one alert.")
+        return alerts
+
     def update_settings(self, device: Device, alerts: list[str] | None, minutes: int | None,
-                        stops: int | None = None) -> Device:
-        if alerts is not None:
-            alerts = [k for k in ALERT_KINDS if k in alerts]
-            if not alerts:
-                raise ValueError("Pick at least one alert.")
+                        stops: int | None = None, delays: bool | None = None) -> Device:
+        alerts = self._clean_alerts(alerts)
         with self._lock:
             if alerts is not None:
                 device.alerts = alerts
@@ -261,8 +284,45 @@ class StopAlerts:
                 device.minutes = minutes
             if stops is not None:
                 device.stops = stops
+            if delays is not None:
+                device.delays = delays
             self._save_devices()
         return device
+
+    @staticmethod
+    def effective(w: Watch, device: Device) -> Device:
+        """The device's settings with this alert's own on top."""
+        return replace(device, alerts=list(w.alerts) if w.alerts is not None else list(device.alerts),
+                       minutes=w.minutes if w.minutes is not None else device.minutes,
+                       stops=w.stops if w.stops is not None else device.stops,
+                       delays=w.delays if w.delays is not None else device.delays)
+
+    def update_watch(self, device: Device, watch_id: str, alerts: list[str] | None = None,
+                     minutes: int | None = None, stops: int | None = None, delays: bool | None = None,
+                     reset: bool = False) -> Watch:
+        """Give one alert its own settings (only the ones given change), or
+        `reset` it to the device's. KeyError if it isn't this device's alert."""
+        alerts = self._clean_alerts(alerts)
+        with self._lock:
+            w = self.watches.get(watch_id)
+            if w is None or w.device_id != device.id:
+                raise KeyError(watch_id)
+            if reset:
+                w.alerts = w.minutes = w.stops = w.delays = None
+            if alerts is not None:
+                w.alerts = alerts
+            if minutes is not None:
+                w.minutes = minutes
+            if stops is not None:
+                w.stops = stops
+            if delays is not None:
+                w.delays = delays
+            self._save()
+        return w
+
+    @staticmethod
+    def settings_view(dev: Device) -> dict:
+        return {"alerts": list(dev.alerts), "minutes": dev.minutes, "stops": dev.stops, "delays": dev.delays}
 
     # -- adding and removing ------------------------------------------------------------
     def add(self, device: Device, trip_id: str, stop_index: int, now: float | None = None) -> Watch:
@@ -286,7 +346,8 @@ class StopAlerts:
             if sum(w.device_id == device.id for w in self.watches.values()) >= MAX_WATCHES:
                 raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
             w = Watch(id=secrets.token_hex(6), device_id=device.id, trip_id=trip_id, stop_index=stop_index,
-                      station_id=st["station_id"], stop_name=st["name"], created_at=now)
+                      station_id=st["station_id"], stop_name=st["name"], created_at=now,
+                      told_delay=self._live_delay(d))
             self.watches[w.id] = w
             self._save()
         log.info("Stop alert set: train %s, before %s", d["train"] or trip_id, st["name"])
@@ -302,10 +363,12 @@ class StopAlerts:
         return True
 
     def view(self, w: Watch, now: float | None = None) -> dict:
+        device = self.devices.get(w.device_id)
         out = {"id": w.id, "trip_id": w.trip_id, "stop_index": w.stop_index, "station_id": w.station_id,
                "stop_name": w.stop_name, "created_at": w.created_at, "sent": list(w.sent),
                "last_error": w.last_error, "train": None, "route_short": None, "color": None, "text_color": None,
-               "eta": None}
+               "eta": None, "custom": w.custom,
+               "settings": self.settings_view(self.effective(w, device)) if device else None}
         try:
             d = self.tracker.trip_detail(w.trip_id, now)
             out.update(train=d["train"], route_short=d["route_short"], color=d["color"], text_color=d["text_color"],
@@ -322,6 +385,7 @@ class StopAlerts:
     def confirmation(self, w: Watch, device: Device, now: float | None = None) -> tuple[str, str]:
         """The notification sent when an alert is set: which train, which stop, when,
         and which alerts will follow. Also shows the ntfy subscription works."""
+        device = self.effective(w, device)
         d = self.tracker.trip_detail(w.trip_id, now)
         st = d["stops"][w.stop_index]
         train = f"Train #{d['train']}" if d["train"] else "Your train"
@@ -336,9 +400,10 @@ class StopAlerts:
         if "arrived" in device.alerts:
             coming.append("when it gets there")
         listed = coming[0] if len(coming) == 1 else ", ".join(coming[:-1]) + " and " + coming[-1]
+        also = f" You'll also hear if it gets {DELAY_STEP // 60}+ min later." if device.delays else ""
         return (f"Alert set: {st['name']}",
                 f"{train}{line} to {d['destination'] or d['stops'][-1]['name']}, due at {st['name']} "
-                f"about {self._fmt(st['time'])}. You'll be alerted {listed}.")
+                f"about {self._fmt(st['time'])}. You'll be alerted {listed}.{also}")
 
     def _fmt(self, t: float) -> str:
         tz = self.tracker.static.tz if self.tracker.static else None
@@ -463,6 +528,37 @@ class StopAlerts:
         counts = [int(s.split(":", 1)[1]) for s in w.sent if s.startswith("stops:")]
         return min(counts, default=MAX_STOPS + 1000)
 
+    @staticmethod
+    def _live_delay(d: dict) -> int | None:
+        """The train's delay by live data (s), or None with no live data or no delay."""
+        if not (d["live"] or d["tracking"]) or d.get("delay") is None:
+            return None
+        return int(d["delay"])
+
+    def delay_news(self, w: Watch, d: dict) -> tuple[int, str, str] | None:
+        """A delay update for this watch, if the train is now DELAY_STEP or more
+        later (or earlier) than when last told: (new delay, title, message)."""
+        st = d["stops"][w.stop_index]
+        if d["cancelled"] or st["passed"] or st["skipped"]:
+            return None
+        delay = self._live_delay(d)
+        if delay is None:
+            return None
+        was = w.told_delay or 0
+        if abs(delay - was) < DELAY_STEP:
+            return None
+        train = f"Train #{d['train']}" if d["train"] else "Your train"
+        mins, was_mins = round(delay / 60), round(was / 60)
+        if mins >= 1:
+            title = f"{train} now {mins} min late"
+            if was_mins >= 1:
+                title += f" (was {was_mins})"
+        else:
+            title = f"{train} back on time"
+        body = (f"Due at {st['name']} about {self._fmt(st['time'])} "
+                f"(timetable {self._fmt(st['scheduled'])}). Time: {self._source(d)}.")
+        return delay, title, body
+
     def finished(self, w: Watch, d: dict, now: float) -> bool:
         st = d["stops"][w.stop_index]
         return (st["passed"] or now > st["time"] + 20 * 60
@@ -492,8 +588,15 @@ class StopAlerts:
                 self.watches.pop(w.id, None)
                 changed = True
                 continue
+            device = self.effective(w, device)
             arrived = self.arrival(w, d, now, vehicles.get(w.trip_id)) if "arrived" in device.alerts else None
             todo = self.due(w, d, now, device, arrived)
+            news = self.delay_news(w, d) if device.delays else None
+            if todo and news:
+                w.told_delay = news[0]  # the alert going out gives the new time
+                changed = True
+            elif news and not todo:
+                todo = (["delay"], news[1], news[2])
             # Wait RETRY_AFTER only after a failed send, not after one that went.
             if todo and self.notifier and (w.last_error is None or now - w.last_try >= RETRY_AFTER):
                 kinds, title, message = todo
@@ -505,7 +608,10 @@ class StopAlerts:
                     log.warning("Stop alert for %s not sent: %s", w.stop_name, w.last_error)
                 else:
                     log.info("Stop alert sent: %s", title)
-                    w.sent.extend(kinds)
+                    if kinds == ["delay"]:
+                        w.told_delay = news[0] if news else w.told_delay
+                    else:
+                        w.sent.extend(kinds)
                     w.last_error = None
                     if kinds[0] in ("cancelled", "skipped"):
                         self.watches.pop(w.id, None)
@@ -554,6 +660,11 @@ class AlertSettings(BaseModel):
     when: Literal["both", "previous", "minutes"] | None = None  # the first version's setting
     minutes: int | None = Field(None, ge=1, le=MAX_MINUTES)
     stops: int | None = Field(None, ge=1, le=MAX_STOPS)
+    delays: bool | None = None
+
+
+class WatchSettings(AlertSettings):
+    reset: bool = False  # back to the device's settings
 
 
 OFF = "Stop alerts are turned off on the server (STOP_ALERTS=false)."
@@ -573,8 +684,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return {"configured": n is not None, "channel": n.channel if n else None,
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
-                "settings": {"alerts": list(device.alerts), "minutes": device.minutes,
-                             "stops": device.stops},
+                "settings": alerts.settings_view(device),
                 "alerts": alerts.views(device), "generated_at": time.time()}
 
     @r.get("/stop-alerts")
@@ -626,7 +736,24 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         device = device_or_400(x_device_id)
         chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
         try:
-            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes, body.stops)
+            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes, body.stops,
+                                   body.delays)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return _json(state(device))
+
+    @r.put("/stop-alerts/{watch_id}")
+    def put_alert_settings(watch_id: str, body: WatchSettings, x_device_id: str | None = Header(None)):
+        """Settings for this one alert only, on top of the device's: any of `alerts`,
+        `minutes`, `stops`, `delays` (as for /stop-alerts/settings). `reset`: back
+        to the device's settings."""
+        device = device_or_400(x_device_id)
+        chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
+        try:
+            alerts.update_watch(device, watch_id, list(chosen) if chosen is not None else None, body.minutes,
+                                body.stops, body.delays, body.reset)
+        except KeyError:
+            raise HTTPException(404, "No such stop alert on this device (it may have finished already)")
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         return _json(state(device))
