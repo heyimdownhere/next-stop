@@ -109,6 +109,7 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 ### Follow a train
 
 - Tap any train on the board or the map to open its sheet: next stop, minutes away, status and arrival time.
+- Chicago is always at the bottom of the list: a train heading away from Chicago is listed far end first, so it moves up the list (as a train heading in moves down to Chicago).
 - Every stop with the scheduled time crossed out and the live time beside it, where the train is now ("between Harlem Ave. and Berwyn") and how old its GPS fix is.
 - Drag the sheet up for all stops. The train is highlighted on the map, and tapping it on the map finds it on the board.
 

@@ -1484,7 +1484,9 @@
         rows.push(`<li class="ts-now"><span class="ts-train" aria-hidden="true"></span><span class="ts-nowtxt"><span><b>Now</b> · between ${esc(stops[ni - 1].name)} and ${esc(stops[ni].name)}</span><span class="muted small">${esc(src)}</span></span></li>`);
       }
     });
-    $("ts-tl").innerHTML = rows.join("");
+    // A Metra train heading away from Chicago is listed far end first, so Chicago is always at
+    // the bottom (as for a train heading in) and the train moves up the list.
+    $("ts-tl").innerHTML = (tripReversed(d) ? rows.reverse() : rows).join("");
     $("ts-panel").style.setProperty("--line", d.color || "var(--accent)");
     renderSheetMore();
     // Only once the sheet is on screen: a hidden list can't be scrolled (reopening a train
@@ -1495,14 +1497,34 @@
     }
   }
 
-  // Put the train (or the next stop) near the top of the list, with a stop or two behind it
-  // still showing. A train that has arrived shows the end of the list; one that hasn't left
-  // yet, the start.
+  const tripReversed = (d) => !d.cta && d.direction === "outbound";
+  // Put the train (or the next stop) in view with a stop or two behind it still showing: near
+  // the top of the list, or near the bottom of what's on screen when the list runs upward
+  // (heading away from Chicago), so the stops ahead show above it. A train that has arrived
+  // shows its last stop; one that hasn't left yet, its first.
   function scrollToTrain(d) {
     const sc = $("ts-scroll"), tl = $("ts-tl");
+    const rev = tripReversed(d);
     const finished = !d.running && d.stops.length && d.stops[d.stops.length - 1].time < serverNow();
-    const at = tl.querySelector(".ts-now") || tl.querySelector(".ts-st.next") || (finished ? tl.lastElementChild : null);
-    const top = at ? Math.max(0, at.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 84) : 0;
+    const lastStop = rev ? tl.firstElementChild : tl.lastElementChild;
+    const firstStop = rev ? tl.lastElementChild : tl.firstElementChild;
+    const at = tl.querySelector(".ts-now") || tl.querySelector(".ts-st.next") || (finished ? lastStop : firstStop);
+    let top = 0;
+    if (at) {
+      const r = at.getBoundingClientRect(), box = sc.getBoundingClientRect();
+      const y = r.top - box.top + sc.scrollTop;
+      if (rev) {
+        // The part of the list that's on screen once the sheet has settled (it may still be
+        // sliding up, and at half height it's partly off the bottom).
+        const moving = new DOMMatrix(getComputedStyle($("ts-panel")).transform).m42;
+        const settledTop = box.top - moving + sheetY(sheet.mode === "closed" ? "half" : sheet.mode);
+        const shown = Math.min(box.bottom - moving + sheetY(sheet.mode === "closed" ? "half" : sheet.mode), window.innerHeight) - settledTop;
+        top = y - Math.max(0, shown - r.height - 84);
+      } else {
+        top = y - 84;
+      }
+      top = Math.max(0, top);
+    }
     if (Math.abs(sc.scrollTop - top) > 2) sc.scrollTop = top;
   }
   // Scrolling the list yourself stops it following the train (until the sheet is opened again).
