@@ -202,7 +202,9 @@
     const d = state.departures;
     const row = d && t.trip_id && (d.departures || []).find((r) => r.trip_id === t.trip_id);
     const from = d && d.station ? d.station.name : "";
-    const foot = row
+    const foot = row && row.skipped
+      ? `<div class="popup-board"><span>Skips ${esc(from)} (was due <b>${esc(fmtTime(row.time))}</b>)</span></div>`
+      : row
       ? `<div class="popup-board"><span>Leaves ${esc(from)} <b>${esc(fmtTime(row.time))}</b></span></div>`
       : (from ? `<div class="popup-board muted">Not in the ${esc(from)} list</div>` : "");
     return `<div class="popup"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}</div>`;
@@ -877,7 +879,7 @@
     const to = state.dest ? `&to=${encodeURIComponent(state.dest)}` : "";
     return tab === "timetable"
       ? `/api/timetable?station=${encodeURIComponent(state.station)}`
-      : `/api/departures?station=${encodeURIComponent(state.station)}${to}${lineQuery()}`;
+      : `/api/departures?station=${encodeURIComponent(state.station)}${to}${lineQuery()}&skipped=1`;
   }
   function cacheBoard(url, d) {
     boardCache.delete(url);
@@ -1190,7 +1192,7 @@
     const stn = (id, name) => (mapHidden() || !id ? esc(name)
       : `<button type="button" class="title-stn" data-stn="${esc(id)}" title="Show ${esc(name)} on the map">${esc(name)}</button>`);
     const lineTitle = () => {
-      const r = d.departures[0];
+      const r = d.departures.find((x) => !x.skipped) || d.departures[0];
       const dir = { inbound: "toward downtown", outbound: "away from downtown" }[d.direction] || "";
       return ` <span class="title-line">${r ? chip(r.route_short, r.color, r.text_color) : esc(d.route)} ${esc(dir)}</span>`;
     };
@@ -1222,6 +1224,7 @@
     showEmpty("");
     if (!d.to && !d.route) { renderLineCards(d, now); return; }
     $("board-list").innerHTML = setupCardHtml() + d.departures.map((r) => {
+      if (r.skipped) return skippedRowHtml(r);
       const mins = Math.max(0, Math.round((r.time - now) / 60));
       // Under an hour: "45 min". From an hour: "2 hr" with the minutes underneath.
       const minsHtml = r.cancelled ? "<b>—</b>" : mins === 0 ? "<b>Now</b>"
@@ -1259,6 +1262,17 @@
     mapView.refreshPopups();  // "Leaves … at" in an open train popup follows the board
   }
 
+  // A train Metra now says won't stop here: crossed out, with "Skips <station>".
+  function skippedRowHtml(r) {
+    return `<li class="dep cancelled skipped" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" tabindex="0" role="button" title="Show this train on the map"` : ""}>
+        <div class="timecol"><div class="time">${bigTime(r.time)}</div></div>
+        <div class="main"><div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>
+        <div class="meta">${chip(r.route_short, r.color, r.text_color)}<span class="badge cancel">Skips ${esc(r.skips || "this stop")}</span>${r.train ? `<span>#${esc(r.train)}</span>` : ""}</div>
+        ${r.schedule_change ? `<div class="reason schedchg" title="${esc(r.schedule_change)}">${esc(r.schedule_change)}</div>` : ""}</div>
+        <div class="mins"><b>—</b></div>
+      </li>`;
+  }
+
   // No destination picked: one card per line and direction, with the next train
   // big and the following ones as small times. Tapping a train opens the board
   // to that train's final station (with arrival times), the train highlighted.
@@ -1280,8 +1294,13 @@
     const pickAttrs = (r) => (r.trip_id
       ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : "");
     const selTrip = state.selectedTrip;
-    const html = [...groups.values()].map((rs) => {
-      const r = rs[0];
+    const html = [...groups.values()].map((all) => {
+      // The big "next" train is the first that stops here; trains skipping the stop are
+      // crossed-out pills ("Skips …") among the later ones.
+      const first = all.find((x) => !x.skipped);
+      if (!first) return "";
+      const rs = [first, ...all.filter((x) => x !== first)];
+      const r = first;
       const changed = r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
       const badge = r.cancelled ? '<span class="badge cancel">Cancelled</span>'
         : r.live ? '<span class="badge live">Live</span>'
@@ -1291,6 +1310,7 @@
         (r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : ""].filter(Boolean).join(" ");
       const later = rs.slice(1, 4).map((x) => {
         const late = (x.live || x.tracking) && x.delay >= 60 ? (x.delay >= 360 ? " late" : " minor") : "";
+        if (x.skipped) return `<button type="button" class="lc-pill cancelled skipped"${pickAttrs(x)} aria-label="${esc(fmtTime(x.time))} to ${esc(x.destination || "")}: skips ${esc(x.skips || "this stop")}"><b>${esc(fmtTime(x.time))}</b> · Skips ${esc(x.skips || "")}</button>`;
         return `<button type="button" class="lc-pill${x.cancelled ? " cancelled" : ""}${late}${selTrip && selTrip === x.trip_id ? " selected" : ""}"${pickAttrs(x)}><b>${esc(fmtTime(x.time))}</b> · ${esc(x.destination || "")}</button>`;
       }).join("");
       return `<li class="lc${r.cancelled ? " cancelled" : ""}${selTrip && selTrip === r.trip_id ? " selected" : ""}" style="--line:${esc(r.color)}">

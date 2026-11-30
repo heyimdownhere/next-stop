@@ -202,11 +202,14 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         to: str | None = Query(None, description="Only trains that later stop at this station"),
         direction: str | None = Query(None, description="inbound/to or outbound/from downtown"),
         route: str | None = Query(None, description="Only trains on this line (route id, e.g. UP-N)"),
+        skipped: bool = Query(False, description="Also list trains that now skip this station "
+                                                 "(`skipped`: true), not counted in `limit`"),
     ):
         need_schedule()
         d = direction_or_400(direction)
         try:
-            return _json(tracker.departures(station, limit, to=to or None, direction=d, route=route or None))
+            return _json(tracker.departures(station, limit, to=to or None, direction=d, route=route or None,
+                                            include_skipped=skipped))
         except KeyError as exc:
             raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
 
