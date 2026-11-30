@@ -1742,9 +1742,20 @@
       findStop();
       if (!stopAlerts.data) await loadStopAlerts();
       const sa = stopAlerts.data;
+      const head = `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.`;
       const tip = sa && sa.configured ? " Tap 🔔 next to your stop for a phone alert before it." : "";
-      findShow({ head: `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
-      openTrip(c.trip_id);
+      findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      await openTrip(c.trip_id);
+      // One tap for the usual stop: home or work, whichever this train is heading to.
+      const mine = sa && sa.configured && sheet.data && sheet.data.trip_id === c.trip_id ? findMyStop(sheet.data) : null;
+      const already = mine && sa.alerts.some((a) => a.trip_id === c.trip_id);
+      if (mine && !already) {
+        findShow({ head: `${head}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>
+          <button type="button" class="secondary-btn find-alert" data-find-alert="${mine.index}">🔔 Alert me before ${esc(mine.name)}</button>
+          <p class="muted small">Or tap 🔔 next to another stop.</p>` });
+      } else if (tip) {
+        findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      }
       return;
     }
     if (r.confidence === "low") {
@@ -1756,6 +1767,17 @@
         : `<p>${esc(r.message)}</p>` });
     }
     if (final) findStop();
+  }
+  // Home or work, if this train still stops there: the one the commute is heading to now
+  // (state.home.leg), else the farther one along.
+  function findMyStop(d) {
+    const p = state.home || {};
+    const want = [p.leg && p.leg.to, p.work_station, p.home_station].filter(Boolean);
+    const ahead = d.stops.map((st, index) => ({ ...st, index }))
+      .filter((st) => st.index > 0 && !st.passed && !st.skipped && want.includes(st.station_id));
+    if (!ahead.length) return null;
+    const leg = p.leg && ahead.find((st) => st.station_id === p.leg.to);
+    return leg || ahead[ahead.length - 1];
   }
   function findMyTrain() {
     if (finder.busy) { findStop(); $("find-out").hidden = true; return; }
@@ -1785,8 +1807,16 @@
     }, FIND_FOR);
   }
   $("find-btn").addEventListener("click", findMyTrain);
-  $("find-out").addEventListener("click", (e) => {
-    if (e.target.closest(".find-x")) { findStop(); $("find-out").hidden = true; }
+  $("find-out").addEventListener("click", async (e) => {
+    if (e.target.closest(".find-x")) { findStop(); $("find-out").hidden = true; return; }
+    const b = e.target.closest("[data-find-alert]");
+    if (b && sheet.data) {
+      b.disabled = true;
+      await toggleStopAlert(Number(b.dataset.findAlert));
+      const set = stopAlerts.data && stopAlerts.data.alerts.some((a) => a.trip_id === sheet.data.trip_id);
+      if (set) b.outerHTML = `<p class="small">🔔 Alert set for <b>${esc(sheet.data.stops[Number(b.dataset.findAlert)].name)}</b>.</p>`;
+      else b.disabled = false;
+    }
   });
   $("find-out").addEventListener("keydown", (e) => {
     const li = (e.key === "Enter" || e.key === " ") && e.target.closest(".find-list [data-trip]");
