@@ -1448,7 +1448,7 @@
       const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
       const eff = mineAlert.settings || sa.settings;
       alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(eff))}${mineAlert.custom ? ", this train only" : ""})</span>${err}
-        <span><button type="button" class="link-btn" data-edit-alert="${esc(mineAlert.id)}" aria-expanded="${stopAlerts.editing === mineAlert.id}">Change</button>
+        <span class="ts-alert-btns"><button type="button" class="link-btn" data-edit-alert="${esc(mineAlert.id)}" aria-expanded="${stopAlerts.editing === mineAlert.id}">Change</button>
         <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></span></div>
         ${stopAlerts.editing === mineAlert.id ? alertEditorHtml(mineAlert, eff) : ""}`;
     } else if (canAlert && d.stops.some(alertable)) {
@@ -2003,6 +2003,11 @@
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
     $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
     $("sa-delays").checked = sa.settings.delays !== false;
+    const cm = sa.commute || {};
+    const setIfIdle = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v == null ? "" : v; };
+    setIfIdle("sa-leave-am", cm.leave_morning); setIfIdle("sa-leave-pm", cm.leave_evening);
+    setIfIdle("sa-walk-home", cm.walk_home); setIfIdle("sa-walk-work", cm.walk_work);
+    $("sa-line-news").checked = !!cm.line_news;
     const stops = $("sa-stops");
     if (document.activeElement !== stops) stops.value = sa.settings.stops;
     $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
@@ -2015,6 +2020,10 @@
     const b = e.target.closest("[data-cancel-alert]");
     if (b) cancelStopAlert(b.dataset.cancelAlert);
   });
+  async function saveCommuteAlerts(values) {
+    const data = await stopAlertRequest("PUT", "/api/stop-alerts/commute", values);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("Saved."); }
+  }
   async function saveStopAlertSettings(values) {
     const data = await stopAlertRequest("PUT", "/api/stop-alerts/settings", values);
     if (data) { stopAlerts.data = data; stopAlertsChanged(); }
@@ -2031,6 +2040,15 @@
       else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
     }
     else if (e.target.id === "sa-delays") saveStopAlertSettings({ delays: e.target.checked });
+    else if (e.target.id === "sa-line-news") saveCommuteAlerts({ line_news: e.target.checked });
+    else if (e.target.id === "sa-leave-am" || e.target.id === "sa-leave-pm") {
+      saveCommuteAlerts({ [e.target.id === "sa-leave-am" ? "leave_morning" : "leave_evening"]: e.target.value || null });
+    }
+    else if (e.target.id === "sa-walk-home" || e.target.id === "sa-walk-work") {
+      const n = Math.round(Number(e.target.value));
+      if (n >= 1 && n <= 90) saveCommuteAlerts({ [e.target.id === "sa-walk-home" ? "walk_home" : "walk_work"]: n });
+      else { toast("Pick 1 to 90 minutes."); fillStopAlerts(); }
+    }
     else if (e.target.id === "sa-stops") {
       const n = Math.round(Number(e.target.value));
       if (n >= 1 && n <= 10) saveStopAlertSettings({ stops: n });

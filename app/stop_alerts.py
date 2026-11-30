@@ -171,6 +171,15 @@ class Device:
     stops: int = DEFAULT_STOPS        # "stops": start this many stops from yours
     delays: bool = True               # delay updates
     last_seen: float = 0.0
+    # Commute notifications (commute_alerts.py): leave-now times ("HH:MM", the
+    # earliest train you aim for), minutes to walk to each station, line news,
+    # and what has been sent (key -> when).
+    leave_morning: str | None = None
+    leave_evening: str | None = None
+    walk_home: int = 10
+    walk_work: int = 10
+    line_news: bool = False
+    news_sent: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -343,6 +352,18 @@ class StopAlerts:
                 w.delays = delays
             self._save()
         return w
+
+    def update_commute(self, device: Device, changes: dict) -> Device:
+        with self._lock:
+            for k, v in changes.items():
+                setattr(device, k, v)
+            self._save_devices()
+        return device
+
+    @staticmethod
+    def commute_view(dev: Device) -> dict:
+        return {"leave_morning": dev.leave_morning, "leave_evening": dev.leave_evening,
+                "walk_home": dev.walk_home, "walk_work": dev.walk_work, "line_news": dev.line_news}
 
     @staticmethod
     def settings_view(dev: Device) -> dict:
@@ -816,6 +837,19 @@ class AlertSettings(BaseModel):
     delays: bool | None = None
 
 
+class CommuteSettings(BaseModel):
+    """Leave-now and line-news settings for this device. Only what's sent changes;
+    null (or "") turns a leave-now time off."""
+    leave_morning: str | None = Field(None, max_length=5, description="HH:MM: the earliest train from home you aim for")
+    leave_evening: str | None = Field(None, max_length=5, description="HH:MM: the earliest train from work you aim for")
+    walk_home: int | None = Field(None, ge=1, le=90, description="Minutes from home to the home station")
+    walk_work: int | None = Field(None, ge=1, le=90, description="Minutes from work to the work station")
+    line_news: bool | None = None
+
+
+HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
 class WatchSettings(AlertSettings):
     reset: bool = False  # back to the device's settings
 
@@ -837,7 +871,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return {"configured": n is not None, "channel": n.channel if n else None,
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
-                "settings": alerts.settings_view(device),
+                "settings": alerts.settings_view(device), "commute": alerts.commute_view(device),
                 "alerts": alerts.views(device), "generated_at": time.time()}
 
     @r.get("/stop-alerts")
@@ -906,6 +940,30 @@ def make_router(alerts: StopAlerts) -> APIRouter:
                                    body.delays)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+        return _json(state(device))
+
+    @r.put("/stop-alerts/commute")
+    def put_commute(body: CommuteSettings, x_device_id: str | None = Header(None)):
+        """This device's commute notifications: `leave_morning`/`leave_evening`
+        (HH:MM, the earliest train you aim for from home / from work, on workdays;
+        null turns it off), `walk_home`/`walk_work` (minutes to the station) and
+        `line_news` (schedule changes and cancellations on your commute)."""
+        device = device_or_400(x_device_id)
+        changes: dict = {}
+        for key in body.model_fields_set:
+            value = getattr(body, key)
+            if key in ("leave_morning", "leave_evening"):
+                if value in (None, ""):
+                    value = None
+                else:
+                    m = HHMM.match(value.strip())
+                    if not m:
+                        raise HTTPException(400, f"{key} must be a time like 07:10")
+                    value = f"{int(m.group(1)):02d}:{m.group(2)}"
+            elif value is None:
+                continue
+            changes[key] = value
+        alerts.update_commute(device, changes)
         return _json(state(device))
 
     @r.put("/stop-alerts/{watch_id}")
