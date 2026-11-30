@@ -60,7 +60,8 @@ class MapQueries(StationQueries):
         return t >= now - 60
 
     def _all_trains(self, now: float) -> dict:
-        if self._trains_cache and now - self._trains_cache[0] < 10:
+        # Reused for 10 s after it was made, and never for an earlier moment than that.
+        if self._trains_cache and 0 <= now - self._trains_cache[0] < 10:
             # Fresh timestamp: the app uses it to correct the phone's clock.
             return {**self._trains_cache[1], "generated_at": now}
         result: dict

@@ -182,7 +182,7 @@ def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  
     a.add(phone, "t-0800", 2, now=at(7, 50))
     a.add(tablet, "t-0800", 1, now=at(7, 50))             # same train, another device: both kept
     assert len(a.watches) == 2
-    assert [v["stop_name"] for v in a.views(tablet)] == ["Bravo"]
+    assert [v["stop_name"] for v in a.views(tablet, now=at(7, 50))] == ["Bravo"]
     phone_watch = next(w for w in a.watches.values() if w.device_id == PHONE)
     assert not a.remove(tablet, phone_watch.id)           # can't cancel another device's alert
     run(a.check(at(8, 1)))                                # tablet: left Alpha, next is Bravo
