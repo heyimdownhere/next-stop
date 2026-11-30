@@ -5,10 +5,12 @@ a train's list of stops). The server then watches that train, using the same
 live data the boards use, and sends a notification:
 
   - "previous": when the train leaves the stop before yours,
+  - "stops":    when it's N stops from yours, and again as it leaves each stop
+                after that ("3 stops to go", "2 stops to go", "Next stop"),
   - "minutes":  when it's about N minutes from your stop,
   - "arrived":  when Metra's data shows the train at your station,
 
-any of the three, as each device chooses.
+any of them, as each device chooses.
 
 Nothing runs on the phone, so alerts arrive with the screen locked and the app
 closed.
@@ -52,7 +54,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("metra.stop_alerts")
 
-ALERT_KINDS = ("previous", "minutes", "arrived")
+ALERT_KINDS = ("previous", "stops", "minutes", "arrived")
 DEFAULT_ALERTS = ["previous", "minutes"]
 # What the "when" setting of the first version meant.
 WHEN_TO_ALERTS = {"both": ["previous", "minutes"], "previous": ["previous"], "minutes": ["minutes"]}
@@ -61,6 +63,8 @@ ARRIVE_FIX_AGE = 120      # s: an older GPS fix says nothing about arriving now
 ARRIVE_LATE = 120         # s: with no position, an arrival time this far past still counts
 DEFAULT_MINUTES = 3
 MAX_MINUTES = 30
+DEFAULT_STOPS = 3
+MAX_STOPS = 10
 CHECK_EVERY = 15          # seconds between looks at the watched trains
 RETRY_AFTER = 30          # seconds before a failed notification is tried again
 MAX_WATCHES = 20          # per device
@@ -146,6 +150,7 @@ class Device:
     created_at: float
     alerts: list[str] = field(default_factory=lambda: list(DEFAULT_ALERTS))  # some of ALERT_KINDS
     minutes: int = DEFAULT_MINUTES
+    stops: int = DEFAULT_STOPS        # "stops": start this many stops from yours
     last_seen: float = 0.0
 
 
@@ -158,7 +163,7 @@ class Watch:
     station_id: str | None
     stop_name: str
     created_at: float
-    sent: list[str] = field(default_factory=list)  # "previous", "minutes"
+    sent: list[str] = field(default_factory=list)  # "previous", "minutes", "stops:3", ...
     last_error: str | None = None
     last_try: float = 0.0
 
@@ -243,7 +248,8 @@ class StopAlerts:
             self._save_devices()
         return device
 
-    def update_settings(self, device: Device, alerts: list[str] | None, minutes: int | None) -> Device:
+    def update_settings(self, device: Device, alerts: list[str] | None, minutes: int | None,
+                        stops: int | None = None) -> Device:
         if alerts is not None:
             alerts = [k for k in ALERT_KINDS if k in alerts]
             if not alerts:
@@ -253,6 +259,8 @@ class StopAlerts:
                 device.alerts = alerts
             if minutes is not None:
                 device.minutes = minutes
+            if stops is not None:
+                device.stops = stops
             self._save_devices()
         return device
 
@@ -319,7 +327,9 @@ class StopAlerts:
         train = f"Train #{d['train']}" if d["train"] else "Your train"
         line = f" ({d['route_short']})" if d.get("route_short") else ""
         coming = []
-        if "previous" in device.alerts:
+        if "stops" in device.alerts and device.stops > 1:
+            coming.append(f"from {device.stops} stops out, as it leaves each stop")
+        elif "previous" in device.alerts or "stops" in device.alerts:
             coming.append(f"when it leaves {d['stops'][w.stop_index - 1]['name']}")
         if "minutes" in device.alerts:
             coming.append(f"{device.minutes} min before")
@@ -399,15 +409,20 @@ class StopAlerts:
                 "timetable": "By the timetable: no live data for this train, so it may be off.",
             }[arrived]
             # Past the earlier alerts now: they won't be sent after this one.
-            return ["arrived", "previous", "minutes"], f"Now at {st['name']}", f"{train} has reached {st['name']}. {how}"
+            return (["arrived", "previous", "minutes", "stops:0"], f"Now at {st['name']}",
+                    f"{train} has reached {st['name']}. {how}")
         if not d["running"]:
             return None
         kinds = []
-        left_prev = "previous" in want and d["next_index"] == k and not st["passed"]
+        togo = self.stops_to_go(d, k)
+        if "previous" in want and togo == 1 and "previous" not in w.sent:
+            kinds.append("previous")
+        if "stops" in want and togo and togo <= device.stops and togo < self._fewest_stops_sent(w):
+            kinds.append(f"stops:{togo}")
+            if togo == 1 and "previous" not in w.sent and "previous" not in kinds:
+                kinds.append("previous")  # "next stop is yours" is the same news
         mins_left = (st["time"] - now) / 60
         close = "minutes" in want and not st["passed"] and mins_left <= device.minutes
-        if left_prev and "previous" not in w.sent:
-            kinds.append("previous")
         if close and "minutes" not in w.sent:
             kinds.append("minutes")
         if not kinds:
@@ -418,13 +433,35 @@ class StopAlerts:
         delay = d.get("delay")
         late = f", {round(delay / 60)} min late" if delay and delay >= 60 else ""
         if "previous" in kinds:
-            prev = d["stops"][k - 1]["name"]
+            prev = d["stops"][max(d["next_index"], 1) - 1]["name"]
             title = f"Next stop: {st['name']}"
             body = f"{train} has left {prev}. {st['name']} {when} ({self._fmt(st['time'])}{late})."
+        elif togo and f"stops:{togo}" in kinds:
+            nxt = d["stops"][d["next_index"]]["name"]
+            left = d["stops"][d["next_index"] - 1]["name"] if d["next_index"] > 0 else None
+            title = f"{togo} stops to {st['name']}"
+            body = (f"{train} {'has left ' + left if left else 'is on its way'}. Next: {nxt}. "
+                    f"{st['name']} {when} ({self._fmt(st['time'])}{late}).")
         else:
             title = f"{st['name']} {when}"
             body = f"{train} arrives at {st['name']} about {self._fmt(st['time'])}{late}."
         return kinds, title, f"{body} Time: {self._source(d)}."
+
+    @staticmethod
+    def stops_to_go(d: dict, k: int) -> int | None:
+        """How many stops the train still makes up to and including stop `k`
+        (1: yours is next), or None if it isn't running or is past it."""
+        i = d["next_index"]
+        if not d["running"] or i is None or i > k or d["stops"][k]["passed"]:
+            return None
+        return sum(not st["skipped"] for st in d["stops"][i:k + 1]) or None
+
+    @staticmethod
+    def _fewest_stops_sent(w: Watch) -> int:
+        """The lowest "stops to go" already sent for this watch (a big number if none):
+        the countdown only goes down, and a missed step isn't sent late."""
+        counts = [int(s.split(":", 1)[1]) for s in w.sent if s.startswith("stops:")]
+        return min(counts, default=MAX_STOPS + 1000)
 
     def finished(self, w: Watch, d: dict, now: float) -> bool:
         st = d["stops"][w.stop_index]
@@ -513,9 +550,10 @@ class NewAlert(BaseModel):
 
 
 class AlertSettings(BaseModel):
-    alerts: list[Literal["previous", "minutes", "arrived"]] | None = Field(None, max_length=3)
+    alerts: list[Literal["previous", "stops", "minutes", "arrived"]] | None = Field(None, max_length=4)
     when: Literal["both", "previous", "minutes"] | None = None  # the first version's setting
     minutes: int | None = Field(None, ge=1, le=MAX_MINUTES)
+    stops: int | None = Field(None, ge=1, le=MAX_STOPS)
 
 
 OFF = "Stop alerts are turned off on the server (STOP_ALERTS=false)."
@@ -535,7 +573,8 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return {"configured": n is not None, "channel": n.channel if n else None,
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
-                "settings": {"alerts": list(device.alerts), "minutes": device.minutes},
+                "settings": {"alerts": list(device.alerts), "minutes": device.minutes,
+                             "stops": device.stops},
                 "alerts": alerts.views(device), "generated_at": time.time()}
 
     @r.get("/stop-alerts")
@@ -581,12 +620,13 @@ def make_router(alerts: StopAlerts) -> APIRouter:
     @r.put("/stop-alerts/settings")
     def put_settings(body: AlertSettings, x_device_id: str | None = Header(None)):
         """Which alerts this device gets, any of: `previous` (the train left the
-        stop before yours), `minutes` (`minutes` before your stop, 1-30) and
-        `arrived` (Metra's data shows the train at your station)."""
+        stop before yours), `stops` (from `stops` stops before yours, 1-10, and
+        again at every stop after), `minutes` (`minutes` before your stop, 1-30)
+        and `arrived` (Metra's data shows the train at your station)."""
         device = device_or_400(x_device_id)
         chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
         try:
-            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes)
+            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes, body.stops)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         return _json(state(device))

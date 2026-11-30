@@ -79,8 +79,8 @@ def test_direction_comes_from_how_the_train_moved_not_which_way_it_faces():
 def test_nothing_near():
     r = locate(FakeTracker([train("A", *east_of(LISLE, 30000))]), *LISLE, now=NOW)
     assert r["confidence"] == "none" and r["candidates"] == []
-    assert "nearest running train is 18.6 miles away" in r["message"]
-    assert locate(FakeTracker([]), *LISLE, now=NOW)["message"] == "No Metra trains are running right now."
+    assert r["message"].startswith("Not on a train.") and "18.6 miles away" in r["message"]
+    assert locate(FakeTracker([]), *LISLE, now=NOW)["message"] == "Not on a train. No Metra trains are running right now."
 
 
 def test_timetable_positions_count_but_are_never_sure():

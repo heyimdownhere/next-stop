@@ -1727,7 +1727,10 @@
     if (r.confidence === "low") {
       findShow({ head: `<p>${esc(r.message)}${final ? "" : " <span class=\"muted\">Still looking…</span>"}</p>`, body: `<ul class="find-list">${r.candidates.map(findRow).join("")}</ul>` });
     } else if (final) {
-      findShow({ head: `<p>${esc(r.message)}</p>` });
+      const lead = "Not on a train.";
+      findShow({ head: r.message.startsWith(lead)
+        ? `<p><b>${lead}</b>${esc(r.message.slice(lead.length))}</p>`
+        : `<p>${esc(r.message)}</p>` });
     }
     if (final) findStop();
   }
@@ -1827,7 +1830,7 @@
   }
   const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
   function stopAlertWhen(st) {
-    const names = { previous: "stop before", minutes: `${st.minutes} min before`, arrived: "on arrival" };
+    const names = { previous: "stop before", stops: `from ${st.stops} stops out`, minutes: `${st.minutes} min before`, arrived: "on arrival" };
     return (st.alerts || []).map((k) => names[k]).filter(Boolean).join(" + ");
   }
   async function loadStopAlerts() {
@@ -1897,6 +1900,9 @@
     const mins = $("sa-minutes");
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
     $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
+    const stops = $("sa-stops");
+    if (document.activeElement !== stops) stops.value = sa.settings.stops;
+    $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
     $("stop-alerts-list").innerHTML = sa.alerts.length
       ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
           <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
@@ -1920,6 +1926,11 @@
       const m = Math.round(Number(e.target.value));
       if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
       else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
+    }
+    else if (e.target.id === "sa-stops") {
+      const n = Math.round(Number(e.target.value));
+      if (n >= 1 && n <= 10) saveStopAlertSettings({ stops: n });
+      else { toast("Pick 1 to 10 stops."); fillStopAlerts(); }
     }
   });
   $("sa-copy").addEventListener("click", async () => {
