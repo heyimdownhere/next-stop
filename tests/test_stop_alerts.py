@@ -182,7 +182,7 @@ def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  
     a.add(phone, "t-0800", 2, now=at(7, 50))
     a.add(tablet, "t-0800", 1, now=at(7, 50))             # same train, another device: both kept
     assert len(a.watches) == 2
-    assert [v["stop_name"] for v in a.views(tablet)] == ["Bravo"]
+    assert [v["stop_name"] for v in a.views(tablet, now=at(7, 50))] == ["Bravo"]
     phone_watch = next(w for w in a.watches.values() if w.device_id == PHONE)
     assert not a.remove(tablet, phone_watch.id)           # can't cancel another device's alert
     run(a.check(at(8, 1)))                                # tablet: left Alpha, next is Bravo
@@ -226,7 +226,24 @@ def test_add_refuses_bad_stops_and_replaces_per_train(tracker, tmp_path):  # noq
         a.add(dev, "nope", 1, now=at(7, 50))
     a.add(dev, "t-0800", 1, now=at(7, 50))
     a.add(dev, "t-0800", 2, now=at(7, 50))
-    assert [w.stop_name for w in a.watches.values()] == ["Central"]
+    a.add(dev, "t-0800", 2, now=at(7, 51))                 # the same stop again: still one there
+    assert sorted(w.stop_name for w in a.watches.values()) == ["Bravo", "Central"]
+
+
+def test_several_stops_on_one_train_each_alert_but_delays_come_once(tracker, tmp_path):  # noqa: F811
+    from tests.test_tracker import _apply, _tu
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous"])
+    bravo = a.add(dev, "t-0800", 1, now=at(7, 50))
+    central = a.add(dev, "t-0800", 2, now=at(7, 50))
+    _apply(tracker, [_tu("t-0800", [("A", 600)])])
+    run(a.check(at(7, 51)))
+    assert a.notifier.titles() == ["Your train now 10 min late"]   # once, not once per stop
+    assert bravo.told_delay == central.told_delay == 600
+    run(a.check(at(8, 11)))                                         # left Alpha (10 min late): Bravo next
+    assert a.notifier.titles()[-1] == "Next stop: Bravo"
+    run(a.check(at(8, 21)))                                         # left Bravo: Central next
+    assert a.notifier.titles()[-1] == "Next stop: Central"
+    assert len(a.notifier.sent) == 3
 
 
 def test_ntfy_posts_json_to_the_server_root():

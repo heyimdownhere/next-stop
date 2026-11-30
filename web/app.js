@@ -1441,16 +1441,21 @@
     const sa = stopAlerts.data;
     // CTA: only a running train (Train Tracker follows it by its run number).
     const canAlert = (!d.cta || String(d.trip_id || "").startsWith("cta:")) && sa && sa.configured && !d.cancelled;
-    const mineAlert = sa ? sa.alerts.find((a) => a.trip_id === d.trip_id) : null;
+    // This train's alerts (one per stop, any number of stops), in the order of its stops.
+    const mineAlerts = sa ? sa.alerts.filter((a) => a.trip_id === d.trip_id && d.stops.some((st, i) => alertAt(a, d, i))) : [];
+    const stopOf = (a) => d.stops.findIndex((st, i) => alertAt(a, d, i));
+    mineAlerts.sort((x, y) => stopOf(x) - stopOf(y));
     const alertable = (st, i) => canAlert && (i > 0 || d.cta) && !st.passed && !st.skipped;
     let alertLine = "";
-    if (mineAlert) {
-      const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
-      const eff = mineAlert.settings || sa.settings;
-      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(eff))}${mineAlert.custom ? ", this train only" : ""})</span>${err}
-        <span class="ts-alert-btns"><button type="button" class="link-btn" data-edit-alert="${esc(mineAlert.id)}" aria-expanded="${stopAlerts.editing === mineAlert.id}">Change</button>
-        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></span></div>
-        ${stopAlerts.editing === mineAlert.id ? alertEditorHtml(mineAlert, eff) : ""}`;
+    if (mineAlerts.length) {
+      alertLine = mineAlerts.map((a) => {
+        const err = a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : "";
+        const eff = a.settings || sa.settings;
+        return `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(a.stop_name)}</b> (${esc(stopAlertWhen(eff))}${a.custom ? ", this stop only" : ""})</span>${err}
+        <span class="ts-alert-btns"><button type="button" class="link-btn" data-edit-alert="${esc(a.id)}" aria-expanded="${stopAlerts.editing === a.id}">Change</button>
+        <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></span></div>
+        ${stopAlerts.editing === a.id ? alertEditorHtml(a, eff) : ""}`;
+      }).join("") + (d.stops.some(alertable) ? '<div class="ts-alert muted small">Tap 🔔 next to another stop for an alert there too.</div>' : "");
     } else if (canAlert && d.stops.some(alertable)) {
       alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
     }
@@ -1468,7 +1473,7 @@
       const cls = [st.passed ? "passed" : "", i === ni ? "next" : "", tag(st) ? "mine" : "", st.skipped ? "skipped" : ""].filter(Boolean).join(" ");
       const t = st.skipped ? '<span class="muted">Skipped</span>'
         : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : tc(st.scheduled, st.time);
-      const on = !!mineAlert && alertAt(mineAlert, d, i);
+      const on = mineAlerts.some((a) => alertAt(a, d, i));
       const bell = alertable(st, i) || on
         ? `<button type="button" class="ts-bell${on ? " on" : ""}" data-alert-stop="${i}" aria-pressed="${on}" aria-label="${on ? "Cancel the alert" : "Alert me before"} ${esc(st.name)}">🔔</button>`
         : canAlert ? '<span class="ts-bell-gap"></span>' : "";
@@ -1749,7 +1754,7 @@
       await openTrip(c.trip_id);
       // One tap for the usual stop: home or work, whichever this train is heading to.
       const mine = sa && sa.configured && sheet.data && sheet.data.trip_id === c.trip_id ? findMyStop(sheet.data) : null;
-      const already = mine && sa.alerts.some((a) => a.trip_id === c.trip_id);
+      const already = mine && sa.alerts.some((a) => a.trip_id === c.trip_id && a.stop_index === mine.index);
       if (mine && !already) {
         findShow({ head: `${head}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>
           <button type="button" class="secondary-btn find-alert" data-find-alert="${mine.index}">🔔 Alert me before ${esc(mine.name)}</button>
@@ -1814,7 +1819,7 @@
     if (b && sheet.data) {
       b.disabled = true;
       await toggleStopAlert(Number(b.dataset.findAlert));
-      const set = stopAlerts.data && stopAlerts.data.alerts.some((a) => a.trip_id === sheet.data.trip_id);
+      const set = stopAlerts.data && stopAlerts.data.alerts.some((a) => a.trip_id === sheet.data.trip_id && a.stop_index === Number(b.dataset.findAlert));
       if (set) b.outerHTML = `<p class="small">🔔 Alert set for <b>${esc(sheet.data.stops[Number(b.dataset.findAlert)].name)}</b>.</p>`;
       else b.disabled = false;
     }
@@ -1893,7 +1898,7 @@
         ${eff.alerts.includes("minutes") ? `<label>Minutes <input type="number" name="saOneMinutes" min="1" max="30" value="${eff.minutes}" inputmode="numeric"></label>` : ""}
         <label class="check-row"><input type="checkbox" name="saOneDelays"${eff.delays ? " checked" : ""}><span>Delay updates</span></label>
       </div>
-      <p class="hint">For this train only.${a.custom ? ' <button type="button" class="link-btn" data-reset-alert="1">Use my usual settings</button>' : ""}</p>
+      <p class="hint">For this stop only.${a.custom ? ' <button type="button" class="link-btn" data-reset-alert="1">Use my usual settings</button>' : ""}</p>
     </div>`;
   }
   async function saveOneAlert(id, values) {
@@ -1929,9 +1934,9 @@
   async function toggleStopAlert(i) {
     const d = sheet.data, sa = stopAlerts.data;
     if (!d || !sa) return;
-    const cur = sa.alerts.find((a) => a.trip_id === d.trip_id);
+    const cur = sa.alerts.find((a) => a.trip_id === d.trip_id && alertAt(a, d, i));
     let data;
-    if (cur && alertAt(cur, d, i)) {
+    if (cur) {
       data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(cur.id)}`);
       if (data) toast("Stop alert cancelled.");
     } else {

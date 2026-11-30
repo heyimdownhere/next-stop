@@ -371,8 +371,9 @@ class StopAlerts:
 
     # -- adding and removing ------------------------------------------------------------
     def add(self, device: Device, trip_id: str, stop_index: int, now: float | None = None) -> Watch:
-        """Watch `trip_id` for its stop number `stop_index`, for this device. One stop
-        per train per device: asking again for the same train moves the alert."""
+        """Watch `trip_id` for its stop number `stop_index`, for this device. A train
+        can have alerts at several of its stops; asking again for the same stop
+        starts that one afresh."""
         now = time.time() if now is None else now
         d = self.tracker.trip_detail(trip_id, now)  # KeyError: unknown train
         stops = d["stops"]
@@ -386,7 +387,8 @@ class StopAlerts:
         if st["passed"] or st["time"] < now - 60:
             raise ValueError(f"This train has already been to {st['name']}.")
         with self._lock:
-            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id]:
+            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id
+                      and w.stop_index == stop_index]:
                 del self.watches[w.id]
             if sum(w.device_id == device.id for w in self.watches.values()) >= MAX_WATCHES:
                 raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
@@ -437,7 +439,8 @@ class StopAlerts:
             raise ValueError("This train isn't stopping there next: pick a stop still ahead of it.")
         st = d["stops"][k]
         with self._lock:
-            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id]:
+            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id
+                      and w.station_id == station_id]:
                 del self.watches[w.id]
             if sum(w.device_id == device.id for w in self.watches.values()) >= MAX_WATCHES:
                 raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
@@ -688,7 +691,10 @@ class StopAlerts:
         changed = False
         metra = self.tracker.static is not None
         vehicles = self.vehicles_by_trip() if metra and any(not w.cta for w in self.watches.values()) else {}
-        for w in list(self.watches.values()):
+        # A train with alerts at several stops gets one delay update, from its first such stop
+        # (the others note the new delay): so the watches are taken in order of stop.
+        delay_told: dict[tuple[str, str], int] = {}
+        for w in sorted(self.watches.values(), key=lambda w: (w.device_id, w.trip_id, w.stop_index)):
             device = self.devices.get(w.device_id)
             if w.cta and now - w.last_look < CTA_EVERY - 1:
                 continue  # Train Tracker is asked about a CTA train every CTA_EVERY seconds
@@ -731,6 +737,12 @@ class StopAlerts:
                 arrived = self.arrival(w, d, now, vehicles.get(w.trip_id)) if "arrived" in device.alerts else None
             todo = self.due(w, d, now, device, arrived if "arrived" in device.alerts else None)
             news = self.delay_news(w, d) if device.delays else None
+            told = delay_told.get((w.device_id, w.trip_id))
+            if news and told is not None:
+                w.told_delay, news = told, None  # this train's delay update is already going out
+                changed = True
+            if news:
+                delay_told[(w.device_id, w.trip_id)] = news[0]
             if todo and news:
                 w.told_delay = news[0]  # the alert going out gives the new time
                 changed = True
@@ -884,7 +896,8 @@ def make_router(alerts: StopAlerts) -> APIRouter:
     async def add_alert(body: NewAlert, x_device_id: str | None = Header(None)):
         """Notify this device as `trip_id` nears its stop number `stop_index`
         (as listed by /trip), or for a running CTA train (`trip_id` "cta:<run>")
-        its station `station_id`. One per train: a new one replaces the old.
+        its station `station_id`. A train can have alerts at several stops; one
+        for a stop that already has one replaces it.
 
         A confirmation is sent to the device's topic straight away; `confirmation`
         says whether it went ("sent") or why not. The alert is set either way."""
