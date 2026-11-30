@@ -202,7 +202,9 @@
     const d = state.departures;
     const row = d && t.trip_id && (d.departures || []).find((r) => r.trip_id === t.trip_id);
     const from = d && d.station ? d.station.name : "";
-    const foot = row
+    const foot = row && row.skipped
+      ? `<div class="popup-board"><span>Skips ${esc(from)} (was due <b>${esc(fmtTime(row.time))}</b>)</span></div>`
+      : row
       ? `<div class="popup-board"><span>Leaves ${esc(from)} <b>${esc(fmtTime(row.time))}</b></span></div>`
       : (from ? `<div class="popup-board muted">Not in the ${esc(from)} list</div>` : "");
     return `<div class="popup"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}</div>`;
@@ -877,7 +879,7 @@
     const to = state.dest ? `&to=${encodeURIComponent(state.dest)}` : "";
     return tab === "timetable"
       ? `/api/timetable?station=${encodeURIComponent(state.station)}`
-      : `/api/departures?station=${encodeURIComponent(state.station)}${to}${lineQuery()}`;
+      : `/api/departures?station=${encodeURIComponent(state.station)}${to}${lineQuery()}&skipped=1`;
   }
   function cacheBoard(url, d) {
     boardCache.delete(url);
@@ -1190,7 +1192,7 @@
     const stn = (id, name) => (mapHidden() || !id ? esc(name)
       : `<button type="button" class="title-stn" data-stn="${esc(id)}" title="Show ${esc(name)} on the map">${esc(name)}</button>`);
     const lineTitle = () => {
-      const r = d.departures[0];
+      const r = d.departures.find((x) => !x.skipped) || d.departures[0];
       const dir = { inbound: "toward downtown", outbound: "away from downtown" }[d.direction] || "";
       return ` <span class="title-line">${r ? chip(r.route_short, r.color, r.text_color) : esc(d.route)} ${esc(dir)}</span>`;
     };
@@ -1222,6 +1224,7 @@
     showEmpty("");
     if (!d.to && !d.route) { renderLineCards(d, now); return; }
     $("board-list").innerHTML = setupCardHtml() + d.departures.map((r) => {
+      if (r.skipped) return skippedRowHtml(r);
       const mins = Math.max(0, Math.round((r.time - now) / 60));
       // Under an hour: "45 min". From an hour: "2 hr" with the minutes underneath.
       const minsHtml = r.cancelled ? "<b>—</b>" : mins === 0 ? "<b>Now</b>"
@@ -1259,6 +1262,17 @@
     mapView.refreshPopups();  // "Leaves … at" in an open train popup follows the board
   }
 
+  // A train Metra now says won't stop here: crossed out, with "Skips <station>".
+  function skippedRowHtml(r) {
+    return `<li class="dep cancelled skipped" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" tabindex="0" role="button" title="Show this train on the map"` : ""}>
+        <div class="timecol"><div class="time">${bigTime(r.time)}</div></div>
+        <div class="main"><div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>
+        <div class="meta">${chip(r.route_short, r.color, r.text_color)}<span class="badge cancel">Skips ${esc(r.skips || "this stop")}</span>${r.train ? `<span>#${esc(r.train)}</span>` : ""}</div>
+        ${r.schedule_change ? `<div class="reason schedchg" title="${esc(r.schedule_change)}">${esc(r.schedule_change)}</div>` : ""}</div>
+        <div class="mins"><b>—</b></div>
+      </li>`;
+  }
+
   // No destination picked: one card per line and direction, with the next train
   // big and the following ones as small times. Tapping a train opens the board
   // to that train's final station (with arrival times), the train highlighted.
@@ -1280,8 +1294,13 @@
     const pickAttrs = (r) => (r.trip_id
       ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : "");
     const selTrip = state.selectedTrip;
-    const html = [...groups.values()].map((rs) => {
-      const r = rs[0];
+    const html = [...groups.values()].map((all) => {
+      // The big "next" train is the first that stops here; trains skipping the stop are
+      // crossed-out pills ("Skips …") among the later ones.
+      const first = all.find((x) => !x.skipped);
+      if (!first) return "";
+      const rs = [first, ...all.filter((x) => x !== first)];
+      const r = first;
       const changed = r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
       const badge = r.cancelled ? '<span class="badge cancel">Cancelled</span>'
         : r.live ? '<span class="badge live">Live</span>'
@@ -1291,6 +1310,7 @@
         (r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : ""].filter(Boolean).join(" ");
       const later = rs.slice(1, 4).map((x) => {
         const late = (x.live || x.tracking) && x.delay >= 60 ? (x.delay >= 360 ? " late" : " minor") : "";
+        if (x.skipped) return `<button type="button" class="lc-pill cancelled skipped"${pickAttrs(x)} aria-label="${esc(fmtTime(x.time))} to ${esc(x.destination || "")}: skips ${esc(x.skips || "this stop")}"><b>${esc(fmtTime(x.time))}</b> · Skips ${esc(x.skips || "")}</button>`;
         return `<button type="button" class="lc-pill${x.cancelled ? " cancelled" : ""}${late}${selTrip && selTrip === x.trip_id ? " selected" : ""}"${pickAttrs(x)}><b>${esc(fmtTime(x.time))}</b> · ${esc(x.destination || "")}</button>`;
       }).join("");
       return `<li class="lc${r.cancelled ? " cancelled" : ""}${selTrip && selTrip === r.trip_id ? " selected" : ""}" style="--line:${esc(r.color)}">
@@ -1358,7 +1378,7 @@
     }
     clearInterval(sheet.timer);
     sheet.timer = setInterval(loadTrip, 30000);
-    if (!CTA.isTrip(tripId)) loadStopAlerts();  // redraws the sheet when it arrives
+    loadStopAlerts();  // redraws the sheet when it arrives
     await loadTrip();
   }
   async function loadTrip() {
@@ -1419,14 +1439,18 @@
     }
     const pill = d.live ? '<span class="ts-live">Live</span>' : d.tracking ? '<span class="ts-live gps">GPS</span>' : "";
     const sa = stopAlerts.data;
-    const canAlert = !d.cta && sa && sa.configured && !d.cancelled;
+    // CTA: only a running train (Train Tracker follows it by its run number).
+    const canAlert = (!d.cta || String(d.trip_id || "").startsWith("cta:")) && sa && sa.configured && !d.cancelled;
     const mineAlert = sa ? sa.alerts.find((a) => a.trip_id === d.trip_id) : null;
-    const alertable = (st, i) => canAlert && i > 0 && !st.passed && !st.skipped;
+    const alertable = (st, i) => canAlert && (i > 0 || d.cta) && !st.passed && !st.skipped;
     let alertLine = "";
     if (mineAlert) {
       const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
-      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(sa.settings))})</span>${err}
-        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></div>`;
+      const eff = mineAlert.settings || sa.settings;
+      alertLine = `<div class="ts-alert"><span>🔔 Alert set for <b>${esc(mineAlert.stop_name)}</b> (${esc(stopAlertWhen(eff))}${mineAlert.custom ? ", this train only" : ""})</span>${err}
+        <span class="ts-alert-btns"><button type="button" class="link-btn" data-edit-alert="${esc(mineAlert.id)}" aria-expanded="${stopAlerts.editing === mineAlert.id}">Change</button>
+        <button type="button" class="link-btn" data-cancel-alert="${esc(mineAlert.id)}">Cancel</button></span></div>
+        ${stopAlerts.editing === mineAlert.id ? alertEditorHtml(mineAlert, eff) : ""}`;
     } else if (canAlert && d.stops.some(alertable)) {
       alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
     }
@@ -1444,7 +1468,7 @@
       const cls = [st.passed ? "passed" : "", i === ni ? "next" : "", tag(st) ? "mine" : "", st.skipped ? "skipped" : ""].filter(Boolean).join(" ");
       const t = st.skipped ? '<span class="muted">Skipped</span>'
         : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : tc(st.scheduled, st.time);
-      const on = mineAlert && mineAlert.stop_index === i;
+      const on = !!mineAlert && alertAt(mineAlert, d, i);
       const bell = alertable(st, i) || on
         ? `<button type="button" class="ts-bell${on ? " on" : ""}" data-alert-stop="${i}" aria-pressed="${on}" aria-label="${on ? "Cancel the alert" : "Alert me before"} ${esc(st.name)}">🔔</button>`
         : canAlert ? '<span class="ts-bell-gap"></span>' : "";
@@ -1719,9 +1743,20 @@
       findStop();
       if (!stopAlerts.data) await loadStopAlerts();
       const sa = stopAlerts.data;
+      const head = `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.`;
       const tip = sa && sa.configured ? " Tap 🔔 next to your stop for a phone alert before it." : "";
-      findShow({ head: `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
-      openTrip(c.trip_id);
+      findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      await openTrip(c.trip_id);
+      // One tap for the usual stop: home or work, whichever this train is heading to.
+      const mine = sa && sa.configured && sheet.data && sheet.data.trip_id === c.trip_id ? findMyStop(sheet.data) : null;
+      const already = mine && sa.alerts.some((a) => a.trip_id === c.trip_id);
+      if (mine && !already) {
+        findShow({ head: `${head}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>
+          <button type="button" class="secondary-btn find-alert" data-find-alert="${mine.index}">🔔 Alert me before ${esc(mine.name)}</button>
+          <p class="muted small">Or tap 🔔 next to another stop.</p>` });
+      } else if (tip) {
+        findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      }
       return;
     }
     if (r.confidence === "low") {
@@ -1733,6 +1768,17 @@
         : `<p>${esc(r.message)}</p>` });
     }
     if (final) findStop();
+  }
+  // Home or work, if this train still stops there: the one the commute is heading to now
+  // (state.home.leg), else the farther one along.
+  function findMyStop(d) {
+    const p = state.home || {};
+    const want = [p.leg && p.leg.to, p.work_station, p.home_station].filter(Boolean);
+    const ahead = d.stops.map((st, index) => ({ ...st, index }))
+      .filter((st) => st.index > 0 && !st.passed && !st.skipped && want.includes(st.station_id));
+    if (!ahead.length) return null;
+    const leg = p.leg && ahead.find((st) => st.station_id === p.leg.to);
+    return leg || ahead[ahead.length - 1];
   }
   function findMyTrain() {
     if (finder.busy) { findStop(); $("find-out").hidden = true; return; }
@@ -1762,8 +1808,16 @@
     }, FIND_FOR);
   }
   $("find-btn").addEventListener("click", findMyTrain);
-  $("find-out").addEventListener("click", (e) => {
-    if (e.target.closest(".find-x")) { findStop(); $("find-out").hidden = true; }
+  $("find-out").addEventListener("click", async (e) => {
+    if (e.target.closest(".find-x")) { findStop(); $("find-out").hidden = true; return; }
+    const b = e.target.closest("[data-find-alert]");
+    if (b && sheet.data) {
+      b.disabled = true;
+      await toggleStopAlert(Number(b.dataset.findAlert));
+      const set = stopAlerts.data && stopAlerts.data.alerts.some((a) => a.trip_id === sheet.data.trip_id);
+      if (set) b.outerHTML = `<p class="small">🔔 Alert set for <b>${esc(sheet.data.stops[Number(b.dataset.findAlert)].name)}</b>.</p>`;
+      else b.disabled = false;
+    }
   });
   $("find-out").addEventListener("keydown", (e) => {
     const li = (e.key === "Enter" || e.key === " ") && e.target.closest(".find-list [data-trip]");
@@ -1772,7 +1826,7 @@
 
   // ---------- stop alerts: a phone notification (ntfy) as your train nears your stop ----------
   // The server watches the train and sends the notification, so it arrives with the app closed.
-  const stopAlerts = { data: null };
+  const stopAlerts = { data: null, editing: null };
 
   // This device's id: a fingerprint of the device itself (hardware, screen, browser, language,
   // time zone, how it draws text), worked out once and then kept in this browser's storage.
@@ -1829,6 +1883,23 @@
     return id;
   }
   const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
+  // The trip sheet's "Change": this one alert's own settings, on top of the device's.
+  function alertEditorHtml(a, eff) {
+    const box = (k, label) => `<label><input type="checkbox" name="saOne" value="${k}"${eff.alerts.includes(k) ? " checked" : ""}><span>${label}</span></label>`;
+    return `<div class="ts-alert-edit" data-watch="${esc(a.id)}">
+      <div class="seg">${box("previous", "Stop before")}${box("stops", "Stops away")}${box("minutes", "Minutes")}${box("arrived", "Arrived")}</div>
+      <div class="ts-alert-nums">
+        ${eff.alerts.includes("stops") ? `<label>Stops <input type="number" name="saOneStops" min="1" max="10" value="${eff.stops}" inputmode="numeric"></label>` : ""}
+        ${eff.alerts.includes("minutes") ? `<label>Minutes <input type="number" name="saOneMinutes" min="1" max="30" value="${eff.minutes}" inputmode="numeric"></label>` : ""}
+        <label class="check-row"><input type="checkbox" name="saOneDelays"${eff.delays ? " checked" : ""}><span>Delay updates</span></label>
+      </div>
+      <p class="hint">For this train only.${a.custom ? ' <button type="button" class="link-btn" data-reset-alert="1">Use my usual settings</button>' : ""}</p>
+    </div>`;
+  }
+  async function saveOneAlert(id, values) {
+    const data = await stopAlertRequest("PUT", `/api/stop-alerts/${encodeURIComponent(id)}`, values);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
+  }
   function stopAlertWhen(st) {
     const names = { previous: "stop before", stops: `from ${st.stops} stops out`, minutes: `${st.minutes} min before`, arrived: "on arrival" };
     return (st.alerts || []).map((k) => names[k]).filter(Boolean).join(" + ");
@@ -1852,16 +1923,21 @@
     if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
     return data;
   }
+  // Is this alert for stop i of the train? A CTA train's list of stops shrinks as it goes,
+  // so its alerts are matched by station.
+  const alertAt = (a, d, i) => (d.cta ? a.station_id === d.stops[i].station_id : a.stop_index === i);
   async function toggleStopAlert(i) {
     const d = sheet.data, sa = stopAlerts.data;
     if (!d || !sa) return;
     const cur = sa.alerts.find((a) => a.trip_id === d.trip_id);
     let data;
-    if (cur && cur.stop_index === i) {
+    if (cur && alertAt(cur, d, i)) {
       data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(cur.id)}`);
       if (data) toast("Stop alert cancelled.");
     } else {
-      data = await stopAlertRequest("POST", "/api/stop-alerts", { trip_id: d.trip_id, stop_index: i });
+      data = await stopAlertRequest("POST", "/api/stop-alerts", d.cta
+        ? { trip_id: d.trip_id, station_id: d.stops[i].station_id }
+        : { trip_id: d.trip_id, stop_index: i });
       if (data) {
         toast(data.confirmation === "sent"
           ? `Alert set for ${d.stops[i].name}. A confirmation is on its way to ntfy.`
@@ -1880,7 +1956,33 @@
   });
   $("ts-head").addEventListener("click", (e) => {
     const b = e.target.closest("[data-cancel-alert]");
-    if (b) cancelStopAlert(b.dataset.cancelAlert);
+    if (b) { stopAlerts.editing = null; cancelStopAlert(b.dataset.cancelAlert); return; }
+    const ed = e.target.closest("[data-edit-alert]");
+    if (ed) {
+      stopAlerts.editing = stopAlerts.editing === ed.dataset.editAlert ? null : ed.dataset.editAlert;
+      stopAlertsChanged();
+      return;
+    }
+    const reset = e.target.closest("[data-reset-alert]");
+    if (reset) saveOneAlert(reset.closest("[data-watch]").dataset.watch, { reset: true });
+  });
+  $("ts-head").addEventListener("change", (e) => {
+    const box = e.target.closest("[data-watch]");
+    if (!box) return;
+    const id = box.dataset.watch;
+    if (e.target.name === "saOne") {
+      const chosen = [...box.querySelectorAll("input[name=saOne]:checked")].map((r) => r.value);
+      if (!chosen.length) { toast("Keep at least one alert on."); e.target.checked = true; return; }
+      saveOneAlert(id, { alerts: chosen });
+    } else if (e.target.name === "saOneDelays") {
+      saveOneAlert(id, { delays: e.target.checked });
+    } else if (e.target.name === "saOneStops" || e.target.name === "saOneMinutes") {
+      const n = Math.round(Number(e.target.value));
+      const stopsField = e.target.name === "saOneStops";
+      const max = stopsField ? 10 : 30;
+      if (n >= 1 && n <= max) saveOneAlert(id, stopsField ? { stops: n } : { minutes: n });
+      else { toast(`Pick 1 to ${max}.`); stopAlertsChanged(); }
+    }
   });
   function fillStopAlerts() {
     const sa = stopAlerts.data;
@@ -1900,11 +2002,17 @@
     const mins = $("sa-minutes");
     if (document.activeElement !== mins) mins.value = sa.settings.minutes;
     $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
+    $("sa-delays").checked = sa.settings.delays !== false;
+    const cm = sa.commute || {};
+    const setIfIdle = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v == null ? "" : v; };
+    setIfIdle("sa-leave-am", cm.leave_morning); setIfIdle("sa-leave-pm", cm.leave_evening);
+    setIfIdle("sa-walk-home", cm.walk_home); setIfIdle("sa-walk-work", cm.walk_work);
+    $("sa-line-news").checked = !!cm.line_news;
     const stops = $("sa-stops");
     if (document.activeElement !== stops) stops.value = sa.settings.stops;
     $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
     $("stop-alerts-list").innerHTML = sa.alerts.length
-      ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
+      ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.custom ? ` <span class="muted small">(${esc(stopAlertWhen(a.settings))})</span>` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
           <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
       : '<li class="muted">None set. Open a train and tap 🔔 next to your stop.</li>';
   }
@@ -1912,6 +2020,10 @@
     const b = e.target.closest("[data-cancel-alert]");
     if (b) cancelStopAlert(b.dataset.cancelAlert);
   });
+  async function saveCommuteAlerts(values) {
+    const data = await stopAlertRequest("PUT", "/api/stop-alerts/commute", values);
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("Saved."); }
+  }
   async function saveStopAlertSettings(values) {
     const data = await stopAlertRequest("PUT", "/api/stop-alerts/settings", values);
     if (data) { stopAlerts.data = data; stopAlertsChanged(); }
@@ -1926,6 +2038,16 @@
       const m = Math.round(Number(e.target.value));
       if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
       else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
+    }
+    else if (e.target.id === "sa-delays") saveStopAlertSettings({ delays: e.target.checked });
+    else if (e.target.id === "sa-line-news") saveCommuteAlerts({ line_news: e.target.checked });
+    else if (e.target.id === "sa-leave-am" || e.target.id === "sa-leave-pm") {
+      saveCommuteAlerts({ [e.target.id === "sa-leave-am" ? "leave_morning" : "leave_evening"]: e.target.value || null });
+    }
+    else if (e.target.id === "sa-walk-home" || e.target.id === "sa-walk-work") {
+      const n = Math.round(Number(e.target.value));
+      if (n >= 1 && n <= 90) saveCommuteAlerts({ [e.target.id === "sa-walk-home" ? "walk_home" : "walk_work"]: n });
+      else { toast("Pick 1 to 90 minutes."); fillStopAlerts(); }
     }
     else if (e.target.id === "sa-stops") {
       const n = Math.round(Number(e.target.value));

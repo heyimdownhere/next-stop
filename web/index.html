@@ -330,7 +330,7 @@
 
     <section class="settings-card" id="stop-alerts-card" hidden>
       <div class="card-head"><h3>Stop alerts</h3><span class="muted small">This device</span></div>
-      <p class="muted small">A notification on your phone as your Metra train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed.</p>
+      <p class="muted small">A notification on your phone as your Metra or CTA 'L' train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed. These are your usual settings; <b>Change</b> on an alert sets different ones for that train only.</p>
       <div id="stop-alerts-off" hidden>
         <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>
       </div>
@@ -359,7 +359,24 @@
             <input type="number" id="sa-minutes" min="1" max="30" step="1" inputmode="numeric">
             <span class="hint">1–30</span>
           </label>
+          <label class="check-row"><input type="checkbox" id="sa-delays"><span>Delay updates: tell me if the train gets 5+ min later (or earlier)</span></label>
           <p class="hint"><b>Stop before</b>: when the train leaves the stop before yours. <b>Stops away</b>: when it's that many stops from yours, then again as it leaves every stop after (3 stops to go, 2, next stop). <b>Minutes</b>: when it's that close to your stop, by Metra's live times. <b>Arrived</b>: when Metra reports the train stopped at your station, or its GPS puts it there. With no live data for a train these go by the timetable, and say so.</p>
+        </fieldset>
+        <fieldset class="seg-field" id="sa-commute">
+          <legend>Commute</legend>
+          <p class="hint">Uses your home and work stations and workdays (Settings → Home and work). Same ntfy topic.</p>
+          <div class="sa-leave">
+            <span>Leave-now, mornings: first train from home at or after</span>
+            <input type="time" id="sa-leave-am" aria-label="Morning: earliest train from home">
+            <label>walk <input type="number" id="sa-walk-home" min="1" max="90" step="1" inputmode="numeric"> min</label>
+          </div>
+          <div class="sa-leave">
+            <span>Evenings: first train from work at or after</span>
+            <input type="time" id="sa-leave-pm" aria-label="Evening: earliest train from work">
+            <label>walk <input type="number" id="sa-walk-work" min="1" max="90" step="1" inputmode="numeric"> min</label>
+          </div>
+          <p class="hint">"Leave by 7:04 for the 7:12" comes 5 minutes before you need to go, following the train's live time; a cancelled train is passed over for the next one. Clear a time to turn it off.</p>
+          <label class="check-row"><input type="checkbox" id="sa-line-news"><span>Line news: schedule changes on my lines, and cancelled trains on the leg I'm on</span></label>
         </fieldset>
         <ul id="stop-alerts-list" class="sa-list"></ul>
         <p class="small muted">Sending through <span id="stop-alerts-to"></span>. This device: <code id="sa-device"></code></p>

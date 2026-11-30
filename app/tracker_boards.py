@@ -27,12 +27,24 @@ FULL_HORIZON = 36 * 3600
 EARLY_MARGIN = 15 * 60
 
 
+def _first_stopping(rows: list[dict], limit: int) -> list[dict]:
+    """The first `limit` rows that stop, with the skipped ones due before the last of them."""
+    out, n = [], 0
+    for r in rows:
+        if n >= limit:
+            break
+        out.append(r)
+        n += not r.get("skipped")
+    return out
+
+
 class BoardQueries(MapQueries):
     def _iter_departures(self, stop_ids: list[str], now: float, horizon: float = FULL_HORIZON,
-                         until: float | None = None):
+                         until: float | None = None, include_skipped: bool = False):
         """Yield (trip_id, stop_id, seq, base, sched, effective, pred) for departures
         scheduled from DEPARTURE_LOOKBACK_SECONDS ago up to `horizon` seconds ahead
-        (and before `until`)."""
+        (and before `until`). Trains Metra says will skip the stop are left out
+        unless `include_skipped` (then pred["skipped"] is true)."""
         s = self.static
         lookback = DEPARTURE_LOOKBACK_SECONDS  # catch very late trains
         seen: set[tuple[str, date]] = set()
@@ -59,7 +71,7 @@ class BoardQueries(MapQueries):
                         pred = self._predict(trip_id, seq, base)
                     if pred is None and self._gps:
                         pred = self._gps_pred(trip_id, d, seq, sched, now)
-                    if pred and pred["skipped"]:
+                    if pred and pred["skipped"] and not include_skipped:
                         continue
                     effective = pred["time"] if pred and pred["time"] else sched
                     if effective < now - 30:
@@ -168,6 +180,7 @@ class BoardQueries(MapQueries):
     def departures(
         self, station_id: str, limit: int = 5, now: float | None = None, to: str | None = None,
         direction: str | None = None, until: float | None = None, route: str | None = None,
+        include_skipped: bool = False,
     ) -> dict:
         """Next departures from a station.
 
@@ -175,6 +188,10 @@ class BoardQueries(MapQueries):
         `direction`: "inbound" (toward downtown) or "outbound".
         `until`: only trains scheduled to leave before this time.
         `route`: only trains on this line (route id).
+        `include_skipped`: also list trains that were due to stop here but Metra now
+        says will skip it (`skipped` true, `skips` the station's name, `time` the
+        scheduled time). They don't count toward `limit`: only ones due before the
+        last train that does stop are kept.
         """
         s = self.static
         if not s:
@@ -191,17 +208,34 @@ class BoardQueries(MapQueries):
         # only look further (up to 36 h, for late at night or a rarely served stop)
         # if that didn't find enough, or if the last train found leaves so close to
         # the end of the window that a train just after it could be running early.
+        def stopping(cs: list[tuple]) -> list[tuple]:
+            return [c for c in cs if not (c[5] and c[5]["skipped"])]
+
+        args = (route, direction, dest, include_skipped)
         if until is not None:
-            candidates = self._candidates(stop_ids, now, FULL_HORIZON, until, route, direction, dest)
+            candidates = self._candidates(stop_ids, now, FULL_HORIZON, until, *args)
         else:
-            candidates = self._candidates(stop_ids, now, SHORT_HORIZON, None, route, direction, dest)
-            if len(candidates) < limit or candidates[limit - 1][0] > now + SHORT_HORIZON - EARLY_MARGIN:
-                candidates = self._candidates(stop_ids, now, FULL_HORIZON, None, route, direction, dest)
+            candidates = self._candidates(stop_ids, now, SHORT_HORIZON, None, *args)
+            stops = stopping(candidates)
+            if len(stops) < limit or stops[limit - 1][0] > now + SHORT_HORIZON - EARLY_MARGIN:
+                candidates = self._candidates(stop_ids, now, FULL_HORIZON, None, *args)
+        # With skipped trains listed, `limit` counts only trains that stop: keep
+        # enough candidates for that (skipped ones are trimmed below, once sorted).
+        if include_skipped:
+            stops = stopping(candidates)
+            if len(stops) >= limit:
+                last = stops[limit - 1][0]
+                candidates = [c for c in candidates if c[0] <= last]
+        else:
+            candidates = candidates[:limit]
 
         rows = []
         stats = self._board_history(stop_ids)
-        for effective, trip_id, stop_id, base, sched, pred, arrival in candidates[:limit]:
+        station_name = self.station_label(station_id) if station_id in s.stops else station_id
+        for effective, trip_id, stop_id, base, sched, pred, arrival in candidates:
             row = self._row(trip_id, stop_id, sched, effective, pred, base)
+            if pred and pred["skipped"]:
+                row.update(skipped=True, skips=station_name)
             if arrival is not None:
                 row["arrival_scheduled"], row["arrival"] = arrival
             row["history"] = self._history_for(stats, row, base)
@@ -220,20 +254,22 @@ class BoardQueries(MapQueries):
             "to": {"id": to, "name": self.station_label(to) if dest_stop else to} if to else None,
             "direction": direction,
             "route": route,
-            "departures": rows[:limit],
+            "departures": _first_stopping(rows, limit) if include_skipped else rows[:limit],
             "data_as_of": self.data_as_of("tripupdates"),
             "generated_at": now,
             "realtime": self.realtime_live,
         }
 
     def _candidates(self, stop_ids: list[str], now: float, horizon: float, until: float | None,
-                    route: str | None, direction: str | None, dest: set[str] | None) -> list[tuple]:
+                    route: str | None, direction: str | None, dest: set[str] | None,
+                    include_skipped: bool = False) -> list[tuple]:
         """Departures that pass the filters, soonest (by expected time) first.
         Cheap filters first; full rows (final-stop ETA, alert lookup) are only
         built later, for the trains returned."""
         s = self.static
         candidates = []
-        for trip_id, stop_id, seq, base, sched, effective, pred in self._iter_departures(stop_ids, now, horizon, until):
+        for trip_id, stop_id, seq, base, sched, effective, pred in self._iter_departures(
+                stop_ids, now, horizon, until, include_skipped):
             if until is not None and sched >= until:
                 continue
             if route and s.trips[trip_id][T_ROUTE] != route:
@@ -436,6 +472,7 @@ class BoardQueries(MapQueries):
             "cancelled": bool(pred and pred["cancelled"]),
             "delay_reason": self._row_reason(trip_id, trip[T_ROUTE], pred),
             "added": False,
+            "skipped": False,
             "schedule_change": self.schedule_note(trip_id, time.time()),
         }
 

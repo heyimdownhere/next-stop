@@ -116,18 +116,29 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 
 - On a train, tap **📍 Which train am I on?** under the tabs. The phone reads your location for up to 20 seconds while the app is open, and the server compares it with every running Metra train.
 - One clear match opens that train's stops, ready for a 🔔 stop alert. If a few trains could be yours, it lists them to pick from. If no running train is near you, it says **Not on a train** (and how far off the nearest one is).
+- If the train still stops at your home or work station, it offers **🔔 Alert me before <station>** in one tap: the station your commute is heading to now, else the farther one along.
 - How it decides: it allows for how far each train could have gone since Metra's last GPS report (usually 10–20 seconds old), plus your phone's accuracy. When you're moving, trains seen going the other way are ruled out. A train's direction comes from how it has actually moved, not from Metra's "bearing", which is the way the cab faces: push-pull trains leave a terminal backwards. Trains Metra has no position for are placed by the timetable and never count as a sure match.
 - How well it works: on a moving train out on the line it should name your train outright. Standing in a downtown terminal, where trains sit side by side, it usually shows a short list until the train has moved. Checked against Metra's live positions (Nov 29): with data at its usual age, 30 of 42 simulated rides were named outright, the rest got a list that included the right train, and none were named wrongly.
 - **Needs the app's https address.** Browsers only give location to https pages (see "Using it away from home" below). Over plain `http://` the button explains this instead.
 - Your location goes only to your own server, isn't stored, and is blanked out of the server's log.
 
-### Stop alerts (Metra)
+### Stop alerts (Metra and CTA 'L')
 
 - Tap 🔔 next to a stop in a train's sheet to get a phone notification before you get there. One stop per train; tap it again to cancel. Setting one sends a confirmation to ntfy straight away ("Alert set: Naperville", with the train, the time and which alerts will follow), which also shows your subscription works.
 - The **server** watches the train and sends the notification through [ntfy](https://ntfy.sh), so it arrives with the phone locked and the app closed. Nothing runs on the phone.
 - ⚙ Settings → Stop alerts sets which alerts you get (per device, any of the four): **Stop before** (the train has left the stop before yours), **Stops away** (when the train is 1–10 stops from yours, then again each time it leaves a stop after that: "3 stops to Central", "2 stops to Central", "Next stop: Central"), **Minutes** (1–30 minutes before your stop) and **Arrived** (Metra reports the train stopped at your station, or its GPS fix is within 200 m of it). New devices start with Stop before and Minutes. Alerts due at the same moment come as one notification. Once Arrived has gone out, the earlier ones aren't sent late.
 - Accuracy: "Stop before" goes by where Metra says the train is, so it's the dependable one. "Minutes" goes by Metra's live prediction and can be a minute out: the server checks every 15 seconds and Metra's data is up to 30 seconds old. For a train with no live data the time comes from the timetable, and the notification says so. "Arrived" uses Metra's vehicle reports, so it comes as soon as Metra's data shows the train there; the server checks every 15 seconds and Metra's data is up to 30 seconds old. With no position for the train it goes by Metra's predicted arrival time (or the timetable) and says so.
+- **Delay updates**: while an alert is set, a notification when Metra's live data shows the train 5+ min later (or earlier) than when you were last told: "Train #1234 now 12 min late (was 6)", with the new time at your stop. On unless you turn it off in Settings.
+- **Just this train**: **Change** on the alert line of a train's sheet sets which alerts, how many stops or minutes, and delay updates for that train only. **Use my usual settings** undoes it.
+- **CTA 'L'**: the 🔔 works on a running CTA train's sheet too, with the same alerts. The server follows the run through Train Tracker every 30 seconds. "Arrived" comes when Train Tracker shows the train approaching your station. A CTA delay update means the train is now due at your stop 5+ min later (or sooner) than when you set the alert, since CTA gives no timetable delay. A train that isn't running yet (from the timetable) can't have an alert.
 - Setup: each device gets its **own** ntfy topic automatically, a long random name nobody can guess. On a phone, open ⚙ Settings → Stop alerts, tap **Subscribe in the ntfy app** (or copy the topic into it), then **Send a test alert**. The app tells devices apart by a fingerprint of the device (hardware, screen, browser, language, time zone), worked out once and kept in its browser storage. Clearing the site's data usually gives the same fingerprint, so the device keeps its topic. Two identical phones set up the same way (same model, browser, language and settings) can come out the same; they would then count as one device and share its topic and alerts. A different browser on the same phone counts as another device. **New topic** in the same card replaces a topic you shared by mistake.
+
+### Commute notifications
+
+In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy topic. They use the home and work stations and workdays from Settings → Home and work.
+
+- **Leave now**: set the earliest train you aim for from home in the morning (and from work in the evening) and how many minutes the walk to the station takes. On workdays, "Leave by 7:04 for the 7:12" comes 5 minutes before you need to go. The time follows the train's live departure, so a late train means a later "leave by" ("running 5 min late: it leaves about 7:17"). If that train is cancelled, you're told about the next one, and that the first is cancelled. Clear the time to turn it off.
+- **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
 
 ### Map
 
@@ -375,7 +386,7 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/stations` | Stations with the lines that serve them. Sent with an ETag: unchanged lists cost an empty 304. |
 | `GET /api/next?station=NAME&to=NAME&limit=X` | **Next X trains** from one station to another (see [Next X trains](#next-x-trains)). |
 | `GET /api/next?station=NAME&direction=inbound&limit=X` | **Next X trains** toward (`inbound`) or away from (`outbound`) downtown; omit `direction` for both. |
-| `GET /api/departures?station=ID&limit=5[&to=ID][&direction=inbound]` | Departure board (`limit` 1–50); with `to`, only trains that later stop there. |
+| `GET /api/departures?station=ID&limit=5[&to=ID][&direction=inbound][&skipped=1]` | Departure board (`limit` 1–50); with `to`, only trains that later stop there. With `skipped=1`, trains that now skip the station are listed too (`skipped: true`, `skips`), not counted in `limit`; the web board shows them crossed out. |
 | `GET /api/line?route=ID[&direction=inbound]` | Every train on a line still to run today (running first): where it starts and ends, next stop and delay for running trains. Used by the Map tab's line panel. |
 | `GET /api/timetable?station=ID[&to=ID]` | Every train still to come today (until 3 AM, the end of Metra's service day), with live times where available. |
 | `GET /api/destinations?station=ID` | Stations reachable on a direct train, in line order, with the shortest ride time and direction. |
@@ -391,9 +402,11 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
 | `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |
 | `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
-| `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. Sends a confirmation to the device's topic; `confirmation` is `"sent"` or why it wasn't. |
+| `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). For a running CTA train: `{"trip_id": "cta:<run>", "station_id": ...}`. Replaces any alert on the same train. Sends a confirmation to the device's topic; `confirmation` is `"sent"` or why it wasn't. |
+| `PUT /api/stop-alerts/{id}` | Settings for that one alert only (same fields as `/settings`); `{"reset": true}` goes back to the device's. |
 | `DELETE /api/stop-alerts/{id}` | Cancel one. |
-| `PUT /api/stop-alerts/settings` | `{"alerts": ["previous", "stops", "minutes", "arrived"], "stops": 1-10, "minutes": 1-30}` for this device: any of the four alerts. (The first version's `"when"` is still accepted.) |
+| `PUT /api/stop-alerts/settings` | `{"alerts": ["previous", "stops", "minutes", "arrived"], "stops": 1-10, "minutes": 1-30, "delays": true}` for this device: any of the four alerts, and delay updates. (The first version's `"when"` is still accepted.) |
+| `PUT /api/stop-alerts/commute` | `{"leave_morning": "07:10", "leave_evening": "17:05", "walk_home": 1-90, "walk_work": 1-90, "line_news": true}` for this device; `null` turns a leave-now time off. |
 | `POST /api/stop-alerts/new-topic` | Give this device a new topic. |
 | `POST /api/stop-alerts/test` | Send a test notification. |
 | `GET /api/docs` | Interactive API docs (served by this server). |

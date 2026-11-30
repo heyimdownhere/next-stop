@@ -47,16 +47,17 @@ Over the first days and weeks:
 
 
 - [ ] **Stop alerts: check in real use.** On your phone, subscribe to its topic from Settings → Stop alerts, send a test, then set 🔔 on a real ride. Compare "Stop before" and "Minutes" timing with when the train actually arrives. Metra only for now.
+- [ ] **New alerts: check in real use.** Delay updates on a late train; Change (this train only) on an alert; a CTA stop alert on a real L ride; Leave now on a workday morning; Line news when Metra posts a schedule change for your line.
 - [ ] **Find my train: check on a real ride.** Needs the https address (README: "Using it away from home", port 8443). Try it moving out on the line, and standing in Union Station or OTC.
 - [ ] **Stop alerts via Home Assistant.** Add a `HomeAssistantNotifier` in `app/stop_alerts.py` (calls `notify.mobile_app_…`; each device would pick its notify service instead of getting a topic) and pick it in `make_notifier()`; nothing else changes.
-- [ ] **"Leave now" alerts.** Set how long it takes to get to your station; get told when to leave, adjusted for live delays ("Leave by 7:04 for the 7:12, running 3 min late"). It can use the home/work profile and `/api/now`. Deliver via Home Assistant (`notify.mobile_app_…`) or ntfy.
-- [ ] **Phone notification for schedule changes.** Home Assistant notification when a schedule-change alert or a cancellation affects your lines or your next train (alerts already carry `schedule_change` in `/api/alerts`).
+- [x] **"Leave now" alerts.** Done (Settings → Stop alerts → Commute, via ntfy). Set how long it takes to get to your station; get told when to leave, adjusted for live delays ("Leave by 7:04 for the 7:12, running 3 min late"). It can use the home/work profile and `/api/now`. Deliver via Home Assistant (`notify.mobile_app_…`) or ntfy.
+- [x] **Phone notification for schedule changes.** Done as "Line news" (ntfy). Home Assistant notification when a schedule-change alert or a cancellation affects your lines or your next train (alerts already carry `schedule_change` in `/api/alerts`).
 - [ ] **Alerts for your own stations.** Feature station-level alerts (elevator outages, entrance closures) for your home and work stations, and notify when one affects your train.
 - [x] **Remote access with Tailscale.** Working. Don't port-forward the app: it has no login.
 
 ## 5. Ideas
 
-- [ ] **Show trains that skip your stop** on the board, crossed out with "Skips <station>", instead of leaving them out.
+- [x] **Show trains that skip your stop** on the board, crossed out with "Skips <station>", instead of leaving them out.
 - [ ] **Install as an Android app:** give the server an https address with Tailscale (`tailscale serve --bg --https=8443 8080`, MagicDNS + HTTPS certificates on; see README), then Chrome → Install app. Check the icon and launch colours in light mode.
 
 - [ ] Offline app shell (service worker): opens instantly even with no signal and shows the last board, marked as old.

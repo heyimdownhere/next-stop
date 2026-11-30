@@ -1042,3 +1042,17 @@ def test_line_schedule_json_is_built_once_per_service_day(tracker):
     assert tracker.line_schedule_json("L1", "inbound", "weekday", now=NOW + 3600) is a
     assert tracker.line_schedule_json("L1", "inbound", "weekday", now=NOW + 86400) is not a
     assert b'"server_time"' not in a.body
+
+
+def test_trains_skipping_the_station_are_listed_crossed_out_only_when_asked(tracker):
+    e = _tu("t-0800", [("A", 0)])
+    e.trip_update.stop_time_update[0].schedule_relationship = pb.TripUpdate.StopTimeUpdate.SKIPPED
+    _apply(tracker, [e])
+    plain = tracker.departures("A", limit=2, now=NOW)["departures"]
+    assert [r["trip_id"] for r in plain] == ["u-0815", "t-0830"]          # left out, as before
+    rows = tracker.departures("A", limit=2, now=NOW, include_skipped=True)["departures"]
+    assert [(r["trip_id"], r["skipped"]) for r in rows] == [("t-0800", True), ("u-0815", False), ("t-0830", False)]
+    assert rows[0]["skips"] == "Alpha"
+    # The limit counts trains that stop: a skipped one after the last of them isn't listed.
+    rows = tracker.departures("A", limit=1, now=NOW, include_skipped=True)["departures"]
+    assert [r["trip_id"] for r in rows] == ["t-0800", "u-0815"]
