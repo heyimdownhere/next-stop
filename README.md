@@ -393,7 +393,7 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
 | `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). Replaces any alert on the same train. Sends a confirmation to the device's topic; `confirmation` is `"sent"` or why it wasn't. |
 | `DELETE /api/stop-alerts/{id}` | Cancel one. |
-| `PUT /api/stop-alerts/settings` | `{"alerts": ["previous", "minutes", "arrived"], "minutes": 1-30}` for this device: any of the three alerts. (The first version's `"when"` is still accepted.) |
+| `PUT /api/stop-alerts/settings` | `{"alerts": ["previous", "stops", "minutes", "arrived"], "stops": 1-10, "minutes": 1-30}` for this device: any of the four alerts. (The first version's `"when"` is still accepted.) |
 | `POST /api/stop-alerts/new-topic` | Give this device a new topic. |
 | `POST /api/stop-alerts/test` | Send a test notification. |
 | `GET /api/docs` | Interactive API docs (served by this server). |
