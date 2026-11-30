@@ -68,7 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     basemap = BaseMap(settings.config_dir, enabled=settings.map_download, source=settings.map_source,
                       bbox=settings.map_bbox, max_zoom=settings.map_max_zoom, refresh_days=settings.map_refresh_days)
 
-    stop_alerts = StopAlerts(tracker, settings.config_dir, make_notifier(settings))
+    stop_alerts = StopAlerts(tracker, settings.config_dir, make_notifier(settings),
+                             cta if settings.cta_enabled else None)
     metra_router = make_metra_router(tracker, commute, settings)
     metra_router.include_router(make_stop_alerts_router(stop_alerts))
     metra_router.include_router(make_find_router(tracker))

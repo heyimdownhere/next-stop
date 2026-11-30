@@ -401,3 +401,83 @@ def test_alert_is_set_even_if_the_confirmation_fails(tracker, tmp_path, monkeypa
     monkeypatch.setattr("app.stop_alerts.time.time", lambda: at(7, 50))
     r = c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2}, headers={"X-Device-Id": PHONE})
     assert r.status_code == 200 and r.json()["confirmation"] == "offline" and len(r.json()["alerts"]) == 1
+
+
+# ---- CTA 'L' trains: followed through Train Tracker -----------------------------------------
+class FakeCta:
+    """Train Tracker's follow answer for run 409, set by the test as the train moves."""
+    loaded = True
+
+    def __init__(self):
+        self.ahead, self.passed, self.running = [], [], True
+
+    def at(self, passed, ahead):
+        self.passed = [{"station_id": s, "name": n, "time": t} for s, n, t in passed]
+        self.ahead = [{"station_id": s, "name": n, "time": t, "due": due} for s, n, t, due in ahead]
+
+    async def follow(self, run):
+        if not self.running or run != "409":
+            raise KeyError(run)
+        return {"run": run, "route_short": "Brown", "color": "#62361B", "text_color": "#FFFFFF",
+                "destination": "Kimball", "passed": self.passed, "stops": self.ahead}
+
+
+def test_cta_alerts_count_down_and_arrive_by_station(tracker, tmp_path):  # noqa: F811
+    cta = FakeCta()
+    a = StopAlerts(tracker, tmp_path, FakeNotifier(), cta)
+    dev = a.device(PHONE, now=at(7, 0))
+    a.update_settings(dev, ["stops", "arrived"], None, stops=3, delays=True)
+    cta.at([("1", "Merchandise Mart", at(8, 0))],
+           [("2", "Chicago", at(8, 2), False), ("3", "Sedgwick", at(8, 4), False),
+            ("4", "Armitage", at(8, 6), False), ("5", "Diversey", at(8, 8), False)])
+    w, d = run(a.add_cta(dev, "cta:409", "4", now=at(8, 1)))
+    assert w.stop_name == "Armitage" and a.view(w)["system"] == "cta"
+    title, msg = a.confirmation(w, dev, d=d)
+    assert title == "Alert set: Armitage" and msg.startswith("Run #409 (Brown) to Kimball")
+    with pytest.raises(ValueError):
+        run(a.add_cta(dev, "cta:409", "1", now=at(8, 1)))     # already left Merchandise Mart
+    with pytest.raises(KeyError):
+        run(a.add_cta(dev, "cta:999", "4", now=at(8, 1)))     # not running
+
+    run(a.check(at(8, 1, 40)))
+    assert a.notifier.titles() == ["3 stops to Armitage"]
+    run(a.check(at(8, 1, 50)))                                # too soon to ask Train Tracker again
+    cta.at([("1", "Merchandise Mart", at(8, 0)), ("2", "Chicago", at(8, 2)), ("3", "Sedgwick", at(8, 4))],
+           [("4", "Armitage", at(8, 12), False), ("5", "Diversey", at(8, 14), False)])
+    run(a.check(at(8, 5)))                                    # next stop, and 6 min later than when set
+    assert a.notifier.titles()[-1] == "Next stop: Armitage"
+    assert w.told_delay == 360                                # the alert gave the new time
+    cta.at([("3", "Sedgwick", at(8, 4))], [("4", "Armitage", at(8, 12), True), ("5", "Diversey", at(8, 14), False)])
+    run(a.check(at(8, 11, 40)))
+    assert a.notifier.titles()[-1] == "Now at Armitage"
+    assert "CTA Train Tracker shows it arriving" in a.notifier.sent[-1][2]
+    assert a.watches == {}                                    # done
+
+
+def test_cta_delay_update_and_a_train_that_went_through_unseen(tracker, tmp_path):  # noqa: F811
+    cta = FakeCta()
+    a = StopAlerts(tracker, tmp_path, FakeNotifier(), cta)
+    dev = a.device(PHONE, now=at(7, 0))
+    a.update_settings(dev, ["arrived"], None)
+    cta.at([], [("2", "Chicago", at(8, 2), False), ("4", "Armitage", at(8, 10), False)])
+    w, _ = run(a.add_cta(dev, "cta:409", "4", now=at(8, 1)))
+    cta.at([], [("2", "Chicago", at(8, 8), False), ("4", "Armitage", at(8, 16), False)])
+    run(a.check(at(8, 1, 40)))
+    assert a.notifier.titles() == ["Run #409 now due 6 min later"]
+    assert "Due at Armitage about 8:16 AM (was 8:10 AM)" in a.notifier.sent[0][2]
+    cta.at([("4", "Armitage", at(8, 16))], [("5", "Diversey", at(8, 18), False)])
+    run(a.check(at(8, 17)))
+    assert a.notifier.titles()[-1] == "Now at Armitage" and a.watches == {}
+
+
+def test_cta_alert_is_dropped_once_the_run_is_gone(tracker, tmp_path):  # noqa: F811
+    cta = FakeCta()
+    a = StopAlerts(tracker, tmp_path, FakeNotifier(), cta)
+    dev = a.device(PHONE, now=at(7, 0))
+    cta.at([], [("4", "Armitage", at(8, 10), False)])
+    run(a.add_cta(dev, "cta:409", "4", now=at(8, 1)))
+    cta.running = False
+    for i in range(4):
+        assert a.watches
+        run(a.check(at(8, 2 + i)))
+    assert a.watches == {} and a.notifier.sent == []

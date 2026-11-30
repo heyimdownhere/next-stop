@@ -1378,7 +1378,7 @@
     }
     clearInterval(sheet.timer);
     sheet.timer = setInterval(loadTrip, 30000);
-    if (!CTA.isTrip(tripId)) loadStopAlerts();  // redraws the sheet when it arrives
+    loadStopAlerts();  // redraws the sheet when it arrives
     await loadTrip();
   }
   async function loadTrip() {
@@ -1439,9 +1439,10 @@
     }
     const pill = d.live ? '<span class="ts-live">Live</span>' : d.tracking ? '<span class="ts-live gps">GPS</span>' : "";
     const sa = stopAlerts.data;
-    const canAlert = !d.cta && sa && sa.configured && !d.cancelled;
+    // CTA: only a running train (Train Tracker follows it by its run number).
+    const canAlert = (!d.cta || String(d.trip_id || "").startsWith("cta:")) && sa && sa.configured && !d.cancelled;
     const mineAlert = sa ? sa.alerts.find((a) => a.trip_id === d.trip_id) : null;
-    const alertable = (st, i) => canAlert && i > 0 && !st.passed && !st.skipped;
+    const alertable = (st, i) => canAlert && (i > 0 || d.cta) && !st.passed && !st.skipped;
     let alertLine = "";
     if (mineAlert) {
       const err = mineAlert.last_error ? ` <span class="delay late">Couldn't send: ${esc(mineAlert.last_error)}</span>` : "";
@@ -1467,7 +1468,7 @@
       const cls = [st.passed ? "passed" : "", i === ni ? "next" : "", tag(st) ? "mine" : "", st.skipped ? "skipped" : ""].filter(Boolean).join(" ");
       const t = st.skipped ? '<span class="muted">Skipped</span>'
         : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : tc(st.scheduled, st.time);
-      const on = mineAlert && mineAlert.stop_index === i;
+      const on = !!mineAlert && alertAt(mineAlert, d, i);
       const bell = alertable(st, i) || on
         ? `<button type="button" class="ts-bell${on ? " on" : ""}" data-alert-stop="${i}" aria-pressed="${on}" aria-label="${on ? "Cancel the alert" : "Alert me before"} ${esc(st.name)}">🔔</button>`
         : canAlert ? '<span class="ts-bell-gap"></span>' : "";
@@ -1922,16 +1923,21 @@
     if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
     return data;
   }
+  // Is this alert for stop i of the train? A CTA train's list of stops shrinks as it goes,
+  // so its alerts are matched by station.
+  const alertAt = (a, d, i) => (d.cta ? a.station_id === d.stops[i].station_id : a.stop_index === i);
   async function toggleStopAlert(i) {
     const d = sheet.data, sa = stopAlerts.data;
     if (!d || !sa) return;
     const cur = sa.alerts.find((a) => a.trip_id === d.trip_id);
     let data;
-    if (cur && cur.stop_index === i) {
+    if (cur && alertAt(cur, d, i)) {
       data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(cur.id)}`);
       if (data) toast("Stop alert cancelled.");
     } else {
-      data = await stopAlertRequest("POST", "/api/stop-alerts", { trip_id: d.trip_id, stop_index: i });
+      data = await stopAlertRequest("POST", "/api/stop-alerts", d.cta
+        ? { trip_id: d.trip_id, station_id: d.stops[i].station_id }
+        : { trip_id: d.trip_id, stop_index: i });
       if (data) {
         toast(data.confirmation === "sent"
           ? `Alert set for ${d.stops[i].name}. A confirmation is on its way to ntfy.`
