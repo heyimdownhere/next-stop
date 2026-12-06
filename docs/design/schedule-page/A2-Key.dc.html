@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid: key stations</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0f1216}
+a{color:#4ea1ff}a:hover{color:#8cc2ff}
+
+.grid{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.grid th,.grid td{height:40px;padding:0 6px;border-bottom:1px solid #222a34;white-space:nowrap}
+.sn{position:sticky;left:0;z-index:1;background:#12161c;text-align:left;font-size:13px;font-weight:500;color:#c9d3de;width:104px;min-width:104px;max-width:104px;overflow:hidden;text-overflow:ellipsis;border-right:1px solid #2a313c}
+.r.home .sn{background:#16263a;color:#ffffff;font-weight:700}
+.r.home td{background:#13202f}
+.r.end .sn{font-weight:700;color:#ffffff}
+.c{text-align:center;font-size:13px;min-width:46px;color:#e6edf3}
+.c.pm{font-weight:700}
+.c.skip{color:#4d5866;font-size:12px}
+.c.gone{color:#5f6b7a}
+.c.gone.skip{color:#39424e}
+.c.next{background:rgba(78,161,255,.10);color:#ffffff;font-weight:600}
+.c.x{background:rgba(245,185,66,.06)}
+.c.next.x{background:rgba(78,161,255,.10)}
+.r.home .c.t.next{color:#ffffff;font-weight:800}
+.h{position:sticky;top:0;background:#161b22;height:46px !important;vertical-align:bottom;padding-bottom:6px !important;text-align:center;min-width:46px}
+.h b{display:block;font-size:14px;color:#e6edf3}
+.h span{display:block;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#8b96a5;margin-top:2px}
+.h.x span{color:#f5b942}
+.h.next{background:#1b2a3d;box-shadow:inset 0 3px 0 #4ea1ff}
+.h.next span{color:#8cc2ff}
+.h.gone b{color:#5f6b7a}
+.corner{position:sticky;left:0;top:0;z-index:2;background:#161b22;text-align:left;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8b96a5;vertical-align:bottom;padding-bottom:8px !important;border-right:1px solid #2a313c}
+.band{position:sticky;top:0;height:24px !important;background:#12161c;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8b96a5;text-align:left;border-left:1px solid #2a313c}
+.band.alt{background:#161b22}
+.stub{min-width:30px;max-width:30px;text-align:center;color:#5f6b7a;font-size:12px;border-right:1px dashed #2a313c}
+.h.stub{font-size:10px;line-height:1.15;color:#8b96a5;white-space:normal;padding:0 2px 6px !important}
+.more td,.more th{height:48px}
+.morebtn{width:100%;min-height:44px;background:none;border:0;color:#8cc2ff;font:inherit;font-size:13px;font-weight:600;text-align:left;padding:0 6px}
+
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0f1216; color: #e6edf3; font-family: system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px 6px">
+<button type="button" aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #e6edf3; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="background: #008000; color: #ffffff; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px">UP-N</span><b style="font-size: 17px; color: #e6edf3">Union Pacific North</b></div>
+<span style="font-size: 12px; color: #8b96a5">Schedule effective Nov 16, 2026</span>
+</div>
+<button type="button" aria-label="Print or save the schedule" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #8b96a5; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg></button>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 4px 12px 10px">
+<div role="group" aria-label="Day" style="display: flex; gap: 4px; padding: 3px; background: #161b22; border: 1px solid #2a313c; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #2a3340; color: #e6edf3; box-shadow: 0 1px 3px rgba(0,0,0,.3)">Weekday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Saturday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Sunday</button></div>
+<div role="group" aria-label="Direction" style="display: flex; gap: 4px; padding: 3px; background: #161b22; border: 1px solid #2a313c; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #2a3340; color: #e6edf3; box-shadow: 0 1px 3px rgba(0,0,0,.3)">To Chicago</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">From Chicago</button></div>
+</div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 0 14px 10px; font-size: 12px; color: #8b96a5"><span>Showing where trains start, your station and downtown</span></div>
+<div style="flex: 1; min-height: 0; overflow: auto; border-top: 1px solid #2a313c">
+<table class="grid">
+<thead><tr><th class="corner">Station</th><sc-for list="{{head}}" as="h" hint-placeholder-count="7"><th class="{{h.cls}}"><b>{{h.no}}</b><span>{{h.tag}}</span></th></sc-for></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="row" hint-placeholder-count="12"><tr class="{{row.cls}}"><th class="sn" scope="row">{{row.name}}</th><sc-for list="{{row.cells}}" as="cell" hint-placeholder-count="7"><td class="{{cell.cls}}">{{cell.txt}}</td></sc-for></tr></sc-for>
+<tr class="more"><th class="sn" colspan="1" style="border-bottom: 0"><button type="button" class="morebtn">Show all 27 stations</button></th><td colspan="8" style="border-bottom: 0"></td></tr>
+</tbody>
+</table>
+</div>
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px 14px; border-top: 1px solid #2a313c; font-size: 12px; color: #8b96a5"><span>10 of 27 stations</span><span style="color: #8cc2ff">Swipe for later →</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 390, "height": 844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { head: [{"no": "304", "tag": "Departed", "cls": "h gone"}, {"no": "306", "tag": "Next \u00b7 Exp", "cls": "h next x"}, {"no": "308", "tag": "Local", "cls": "h later"}, {"no": "310", "tag": "Express", "cls": "h later x"}, {"no": "312", "tag": "Local", "cls": "h later"}, {"no": "392", "tag": "Local", "cls": "h later"}, {"no": "314", "tag": "Express", "cls": "h later x"}, {"no": "316", "tag": "Local", "cls": "h later"}], bands: [], rows: [{"name": "Kenosha", "cells": [{"txt": "", "cls": "c none gone"}, {"txt": "6:08", "cls": "c t next"}, {"txt": "", "cls": "c none later"}, {"txt": "6:38", "cls": "c t later"}, {"txt": "", "cls": "c none later"}, {"txt": "", "cls": "c none later"}, {"txt": "7:08", "cls": "c t later"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Waukegan", "cells": [{"txt": "6:05", "cls": "c t gone"}, {"txt": "6:30", "cls": "c t next"}, {"txt": "", "cls": "c none later"}, {"txt": "7:00", "cls": "c t later"}, {"txt": "", "cls": "c none later"}, {"txt": "", "cls": "c none later"}, {"txt": "7:30", "cls": "c t later"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Lake Forest", "cells": [{"txt": "6:19", "cls": "c t gone"}, {"txt": "6:44", "cls": "c t next"}, {"txt": "", "cls": "c none later"}, {"txt": "7:14", "cls": "c t later"}, {"txt": "", "cls": "c none later"}, {"txt": "", "cls": "c none later"}, {"txt": "7:44", "cls": "c t later"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Highland Park", "cells": [{"txt": "6:29", "cls": "c t gone"}, {"txt": "6:54", "cls": "c t next"}, {"txt": "7:01", "cls": "c t later"}, {"txt": "7:24", "cls": "c t later"}, {"txt": "7:31", "cls": "c t later"}, {"txt": "", "cls": "c none later"}, {"txt": "7:54", "cls": "c t later"}, {"txt": "8:01", "cls": "c t later"}], "cls": "r"}, {"name": "Winnetka", "cells": [{"txt": "6:43", "cls": "c t gone"}, {"txt": "7:03", "cls": "c t next"}, {"txt": "7:15", "cls": "c t later"}, {"txt": "7:33", "cls": "c t later"}, {"txt": "7:45", "cls": "c t later"}, {"txt": "7:53", "cls": "c t later"}, {"txt": "8:03", "cls": "c t later"}, {"txt": "8:15", "cls": "c t later"}], "cls": "r"}, {"name": "Wilmette", "cells": [{"txt": "6:49", "cls": "c t gone"}, {"txt": "7:07", "cls": "c t next"}, {"txt": "7:21", "cls": "c t later"}, {"txt": "7:37", "cls": "c t later"}, {"txt": "7:51", "cls": "c t later"}, {"txt": "7:59", "cls": "c t later"}, {"txt": "8:07", "cls": "c t later"}, {"txt": "8:21", "cls": "c t later"}], "cls": "r"}, {"name": "Evanston Davis", "cells": [{"txt": "6:55", "cls": "c t gone"}, {"txt": "7:11", "cls": "c t next"}, {"txt": "7:27", "cls": "c t later"}, {"txt": "7:41", "cls": "c t later"}, {"txt": "7:57", "cls": "c t later"}, {"txt": "8:05", "cls": "c t later"}, {"txt": "8:11", "cls": "c t later"}, {"txt": "8:27", "cls": "c t later"}], "cls": "r"}, {"name": "Peterson/Ridge", "cells": [{"txt": "7:03", "cls": "c t gone"}, {"txt": "7:18", "cls": "c t next"}, {"txt": "7:35", "cls": "c t later"}, {"txt": "7:48", "cls": "c t later"}, {"txt": "8:05", "cls": "c t later"}, {"txt": "8:13", "cls": "c t later"}, {"txt": "8:18", "cls": "c t later"}, {"txt": "8:35", "cls": "c t later"}], "cls": "r home"}, {"name": "Ravenswood", "cells": [{"txt": "7:07", "cls": "c t gone"}, {"txt": "7:22", "cls": "c t next"}, {"txt": "7:39", "cls": "c t later"}, {"txt": "7:52", "cls": "c t later"}, {"txt": "8:09", "cls": "c t later"}, {"txt": "8:17", "cls": "c t later"}, {"txt": "8:22", "cls": "c t later"}, {"txt": "8:39", "cls": "c t later"}], "cls": "r"}, {"name": "Chicago OTC", "cells": [{"txt": "7:25", "cls": "c t gone"}, {"txt": "7:40", "cls": "c t next"}, {"txt": "7:57", "cls": "c t later"}, {"txt": "8:10", "cls": "c t later"}, {"txt": "8:27", "cls": "c t later"}, {"txt": "8:35", "cls": "c t later"}, {"txt": "8:40", "cls": "c t later"}, {"txt": "8:57", "cls": "c t later"}], "cls": "r end"}] };
+}
+}
+</script>
+</body>
+</html>

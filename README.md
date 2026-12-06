@@ -19,6 +19,8 @@
 
 Next Stop is a self-hosted web app. It runs in Docker on a home server (an Unraid template is included), and you open it in a browser on any phone, tablet or computer on your network at `http://<your-server-ip>:8080`. Add it to your home screen and it works like an app.
 
+**Website:** [heyimdownhere.github.io/next-stop/](https://heyimdownhere.github.io/next-stop/): an overview with links to the docs and design work.
+
 ## See it in action
 
 <table>

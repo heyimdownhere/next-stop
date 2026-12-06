@@ -1,0 +1,136 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-11-17T15:00:42Z"
+ },
+ "title": "Next Stop – Schedule page mockups",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 390,
+   "h": 1140,
+   "title": "A · The PDF grid, made readable"
+  },
+  "Trip.dc.html": {
+   "x": 470,
+   "y": 0,
+   "w": 390,
+   "h": 980,
+   "title": "B · Your trip, from the schedule"
+  },
+  "Patterns.dc.html": {
+   "x": 940,
+   "y": 0,
+   "w": 390,
+   "h": 1100,
+   "title": "C · Every train as a stop pattern"
+  },
+  "A2-Key.dc.html": {
+   "x": 0,
+   "y": 1560,
+   "w": 390,
+   "h": 844,
+   "title": "A2 · Key stations first"
+  },
+  "A3-Hours.dc.html": {
+   "x": 470,
+   "y": 1560,
+   "w": 390,
+   "h": 1120,
+   "title": "A3 · Hour bands, earlier folded away"
+  },
+  "A4-Light.dc.html": {
+   "x": 940,
+   "y": 1560,
+   "w": 390,
+   "h": 1100,
+   "title": "A4 · Light, PM in bold"
+  },
+  "A5-Tablet.dc.html": {
+   "x": 1410,
+   "y": 1560,
+   "w": 1180,
+   "h": 820,
+   "title": "A5 · Tablet: the whole page"
+  },
+  "P1-Printed.dc.html": {
+   "x": 0,
+   "y": 3100,
+   "w": 390,
+   "h": 1260,
+   "title": "P1 · Printed timetable (dark)"
+  },
+  "P2-Printed-Light.dc.html": {
+   "x": 470,
+   "y": 3100,
+   "w": 390,
+   "h": 1260,
+   "title": "P2 · Printed timetable (light)"
+  },
+  "P3-Bands.dc.html": {
+   "x": 940,
+   "y": 3100,
+   "w": 390,
+   "h": 1260,
+   "title": "P3 · Morning / afternoon bands"
+  },
+  "P4-Columns.dc.html": {
+   "x": 1410,
+   "y": 3100,
+   "w": 390,
+   "h": 1260,
+   "title": "P4 · Striped columns"
+  },
+  "P5-Suffix.dc.html": {
+   "x": 1880,
+   "y": 3100,
+   "w": 390,
+   "h": 1260,
+   "title": "P5 · a / p on every time"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Trip.dc.html",
+  "Patterns.dc.html",
+  "A2-Key.dc.html",
+  "A3-Hours.dc.html",
+  "A4-Light.dc.html",
+  "A5-Tablet.dc.html",
+  "P1-Printed.dc.html",
+  "P2-Printed-Light.dc.html",
+  "P3-Bands.dc.html",
+  "P4-Columns.dc.html",
+  "P5-Suffix.dc.html"
+ ],
+ "notes": {
+  "t": {
+   "x": 0,
+   "y": -300,
+   "text": "Schedule page · UP-N weekday, to Chicago",
+   "kind": "title1",
+   "maxW": 1330
+  },
+  "t2": {
+   "x": 0,
+   "y": 1260,
+   "text": "More takes on A · the grid",
+   "kind": "title1",
+   "maxW": 2840
+  },
+  "t3": {
+   "x": 0,
+   "y": 2800,
+   "text": "AM vs PM, and telling the columns apart",
+   "kind": "title1",
+   "maxW": 2270
+  }
+ },
+ "designSystems": []
+}
