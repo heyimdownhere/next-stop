@@ -326,7 +326,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 
 > Naperville → Chicago Union Station: 7:12 AM (on time), 7:30 AM (8 min late: Weather), 7:45 AM (scheduled)
 
-[`docs/home-assistant.yaml`](docs/home-assistant.yaml) has a working setup: a REST sensor, a weekday 6:45 AM push notification with the next three trains, and an optional alert if your train becomes late or cancelled. Change the server address, stations, time and `notify.mobile_app_YOUR_PHONE`.
+[`docs/home-assistant.yaml`](docs/home-assistant.yaml) has a working setup: a REST sensor, a weekday 6:45 AM push notification with the next three trains, and an optional alert if your train becomes late or cancelled. Change the server address, stations, time and `notify.mobile_app_YOUR_PHONE`. For late-train, time-to-leave and service-alert automations and a from/to trip picker card, see the [Home Assistant alerts guide](docs/home-assistant-alerts.md).
 
 ## API
 
