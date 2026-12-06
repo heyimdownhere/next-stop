@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid: light, PM in bold</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#f3f5f8}
+a{color:#0b6bd3}a:hover{color:#0b5cb5}
+
+.grid{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.grid th,.grid td{height:30px;padding:0 6px;border-bottom:1px solid #e6e9ee;white-space:nowrap}
+.sn{position:sticky;left:0;z-index:1;background:#ffffff;text-align:left;font-size:13px;font-weight:500;color:#2a3340;width:118px;min-width:118px;max-width:118px;overflow:hidden;text-overflow:ellipsis;border-right:1px solid #d8dde4}
+.r.home .sn{background:#dceafc;color:#0a0f16;font-weight:700}
+.r.home td{background:#eef5fe}
+.r.end .sn{font-weight:700;color:#0a0f16}
+.c{text-align:center;font-size:13px;min-width:52px;color:#121820}
+.c.pm{font-weight:700}
+.c.skip{color:#a3acb7;font-size:12px}
+.c.gone{color:#8a94a1}
+.c.gone.skip{color:#c4cbd3}
+.c.next{background:rgba(11,107,211,.07);color:#0a0f16;font-weight:600}
+.c.x{background:rgba(168,106,0,.06)}
+.c.next.x{background:rgba(11,107,211,.07)}
+.r.home .c.t.next{color:#0a0f16;font-weight:800}
+.h{position:sticky;top:0;background:#ffffff;height:46px !important;vertical-align:bottom;padding-bottom:6px !important;text-align:center;min-width:52px}
+.h b{display:block;font-size:14px;color:#121820}
+.h span{display:block;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#5d6877;margin-top:2px}
+.h.x span{color:#8a5a00}
+.h.next{background:#e3eefc;box-shadow:inset 0 3px 0 #0b6bd3}
+.h.next span{color:#0b5cb5}
+.h.gone b{color:#8a94a1}
+.corner{position:sticky;left:0;top:0;z-index:2;background:#ffffff;text-align:left;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6877;vertical-align:bottom;padding-bottom:8px !important;border-right:1px solid #d8dde4}
+.band{position:sticky;top:0;height:24px !important;background:#ffffff;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6877;text-align:left;border-left:1px solid #d8dde4}
+.band.alt{background:#ffffff}
+.stub{min-width:30px;max-width:30px;text-align:center;color:#8a94a1;font-size:12px;border-right:1px dashed #d8dde4}
+.h.stub{font-size:10px;line-height:1.15;color:#5d6877;white-space:normal;padding:0 2px 6px !important}
+.more td,.more th{height:48px}
+.morebtn{width:100%;min-height:44px;background:none;border:0;color:#0b5cb5;font:inherit;font-size:13px;font-weight:600;text-align:left;padding:0 6px}
+
+</style>
+</helmet>
+<div style="width: 390px; height: 1100px; box-sizing: border-box; background: #f3f5f8; color: #121820; font-family: system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px 6px">
+<button type="button" aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #121820; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="background: #008000; color: #ffffff; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px">UP-N</span><b style="font-size: 17px; color: #121820">Union Pacific North</b></div>
+<span style="font-size: 12px; color: #5d6877">Schedule effective Nov 16, 2026</span>
+</div>
+<button type="button" aria-label="Print or save the schedule" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #5d6877; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg></button>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px; padding: 4px 12px 10px">
+<div role="group" aria-label="Day" style="display: flex; gap: 4px; padding: 3px; background: #ffffff; border: 1px solid #d8dde4; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #ffffff; color: #121820; box-shadow: 0 1px 3px rgba(0,0,0,.12)">Weekday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #5d6877">Saturday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #5d6877">Sunday</button></div>
+<div role="group" aria-label="Direction" style="display: flex; gap: 4px; padding: 3px; background: #ffffff; border: 1px solid #d8dde4; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #ffffff; color: #121820; box-shadow: 0 1px 3px rgba(0,0,0,.12)">To Chicago</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #5d6877">From Chicago</button></div>
+</div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 0 14px 10px; font-size: 12px; color: #5d6877"><span>Now 12:10 PM</span><span><b style="color: #121820">PM times in bold</b></span><span><b>↓</b> doesn’t stop</span></div>
+<div style="flex: 1; min-height: 0; overflow: auto; border-top: 1px solid #d8dde4">
+<table class="grid">
+<thead><tr><th class="corner">Station</th><sc-for list="{{head}}" as="h" hint-placeholder-count="7"><th class="{{h.cls}}"><b>{{h.no}}</b><span>{{h.tag}}</span></th></sc-for></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="row" hint-placeholder-count="12"><tr class="{{row.cls}}"><th class="sn" scope="row">{{row.name}}</th><sc-for list="{{row.cells}}" as="cell" hint-placeholder-count="7"><td class="{{cell.cls}}">{{cell.txt}}</td></sc-for></tr></sc-for>
+
+</tbody>
+</table>
+</div>
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px 14px; border-top: 1px solid #d8dde4; font-size: 12px; color: #5d6877"><span>Midday: a train every hour</span><span style="color: #0b5cb5">Swipe for later →</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 390, "height": 1100}}'>
+class Component extends DCLogic {
+renderVals() {
+return { head: [{"no": "326", "tag": "Departed", "cls": "h gone"}, {"no": "330", "tag": "Departed", "cls": "h gone"}, {"no": "334", "tag": "Next", "cls": "h next"}, {"no": "338", "tag": "Local", "cls": "h later"}, {"no": "342", "tag": "Local", "cls": "h later"}], bands: [], rows: [{"name": "Kenosha", "cells": [{"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none next"}, {"txt": "12:08", "cls": "c t later pm"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Winthrop Harbor", "cells": [{"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none next"}, {"txt": "12:16", "cls": "c t later pm"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Zion", "cells": [{"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none gone"}, {"txt": "", "cls": "c none next"}, {"txt": "12:20", "cls": "c t later pm"}, {"txt": "", "cls": "c none later"}], "cls": "r"}, {"name": "Waukegan", "cells": [{"txt": "9:30", "cls": "c t gone"}, {"txt": "10:30", "cls": "c t gone"}, {"txt": "11:30", "cls": "c t next"}, {"txt": "12:30", "cls": "c t later pm"}, {"txt": "1:30", "cls": "c t later pm"}], "cls": "r"}, {"name": "North Chicago", "cells": [{"txt": "9:33", "cls": "c t gone"}, {"txt": "10:33", "cls": "c t gone"}, {"txt": "11:33", "cls": "c t next"}, {"txt": "12:33", "cls": "c t later pm"}, {"txt": "1:33", "cls": "c t later pm"}], "cls": "r"}, {"name": "Great Lakes", "cells": [{"txt": "9:37", "cls": "c t gone"}, {"txt": "10:37", "cls": "c t gone"}, {"txt": "11:37", "cls": "c t next"}, {"txt": "12:37", "cls": "c t later pm"}, {"txt": "1:37", "cls": "c t later pm"}], "cls": "r"}, {"name": "Lake Bluff", "cells": [{"txt": "9:41", "cls": "c t gone"}, {"txt": "10:41", "cls": "c t gone"}, {"txt": "11:41", "cls": "c t next"}, {"txt": "12:41", "cls": "c t later pm"}, {"txt": "1:41", "cls": "c t later pm"}], "cls": "r"}, {"name": "Lake Forest", "cells": [{"txt": "9:44", "cls": "c t gone"}, {"txt": "10:44", "cls": "c t gone"}, {"txt": "11:44", "cls": "c t next"}, {"txt": "12:44", "cls": "c t later pm"}, {"txt": "1:44", "cls": "c t later pm"}], "cls": "r"}, {"name": "Fort Sheridan", "cells": [{"txt": "9:49", "cls": "c t gone"}, {"txt": "10:49", "cls": "c t gone"}, {"txt": "11:49", "cls": "c t next"}, {"txt": "12:49", "cls": "c t later pm"}, {"txt": "1:49", "cls": "c t later pm"}], "cls": "r"}, {"name": "Highwood", "cells": [{"txt": "9:51", "cls": "c t gone"}, {"txt": "10:51", "cls": "c t gone"}, {"txt": "11:51", "cls": "c t next"}, {"txt": "12:51", "cls": "c t later pm"}, {"txt": "1:51", "cls": "c t later pm"}], "cls": "r"}, {"name": "Highland Park", "cells": [{"txt": "9:54", "cls": "c t gone"}, {"txt": "10:54", "cls": "c t gone"}, {"txt": "11:54", "cls": "c t next"}, {"txt": "12:54", "cls": "c t later pm"}, {"txt": "1:54", "cls": "c t later pm"}], "cls": "r"}, {"name": "Ravinia", "cells": [{"txt": "9:57", "cls": "c t gone"}, {"txt": "10:57", "cls": "c t gone"}, {"txt": "11:57", "cls": "c t next"}, {"txt": "12:57", "cls": "c t later pm"}, {"txt": "1:57", "cls": "c t later pm"}], "cls": "r"}, {"name": "Braeside", "cells": [{"txt": "10:00", "cls": "c t gone"}, {"txt": "11:00", "cls": "c t gone"}, {"txt": "12:00", "cls": "c t next pm"}, {"txt": "1:00", "cls": "c t later pm"}, {"txt": "2:00", "cls": "c t later pm"}], "cls": "r"}, {"name": "Glencoe", "cells": [{"txt": "10:02", "cls": "c t gone"}, {"txt": "11:02", "cls": "c t gone"}, {"txt": "12:02", "cls": "c t next pm"}, {"txt": "1:02", "cls": "c t later pm"}, {"txt": "2:02", "cls": "c t later pm"}], "cls": "r"}, {"name": "Hubbard Woods", "cells": [{"txt": "10:05", "cls": "c t gone"}, {"txt": "11:05", "cls": "c t gone"}, {"txt": "12:05", "cls": "c t next pm"}, {"txt": "1:05", "cls": "c t later pm"}, {"txt": "2:05", "cls": "c t later pm"}], "cls": "r"}, {"name": "Winnetka", "cells": [{"txt": "10:08", "cls": "c t gone"}, {"txt": "11:08", "cls": "c t gone"}, {"txt": "12:08", "cls": "c t next pm"}, {"txt": "1:08", "cls": "c t later pm"}, {"txt": "2:08", "cls": "c t later pm"}], "cls": "r"}, {"name": "Indian Hill", "cells": [{"txt": "10:10", "cls": "c t gone"}, {"txt": "11:10", "cls": "c t gone"}, {"txt": "12:10", "cls": "c t next pm"}, {"txt": "1:10", "cls": "c t later pm"}, {"txt": "2:10", "cls": "c t later pm"}], "cls": "r"}, {"name": "Kenilworth", "cells": [{"txt": "10:12", "cls": "c t gone"}, {"txt": "11:12", "cls": "c t gone"}, {"txt": "12:12", "cls": "c t next pm"}, {"txt": "1:12", "cls": "c t later pm"}, {"txt": "2:12", "cls": "c t later pm"}], "cls": "r"}, {"name": "Wilmette", "cells": [{"txt": "10:14", "cls": "c t gone"}, {"txt": "11:14", "cls": "c t gone"}, {"txt": "12:14", "cls": "c t next pm"}, {"txt": "1:14", "cls": "c t later pm"}, {"txt": "2:14", "cls": "c t later pm"}], "cls": "r"}, {"name": "Central St", "cells": [{"txt": "10:17", "cls": "c t gone"}, {"txt": "11:17", "cls": "c t gone"}, {"txt": "12:17", "cls": "c t next pm"}, {"txt": "1:17", "cls": "c t later pm"}, {"txt": "2:17", "cls": "c t later pm"}], "cls": "r"}, {"name": "Evanston Davis", "cells": [{"txt": "10:20", "cls": "c t gone"}, {"txt": "11:20", "cls": "c t gone"}, {"txt": "12:20", "cls": "c t next pm"}, {"txt": "1:20", "cls": "c t later pm"}, {"txt": "2:20", "cls": "c t later pm"}], "cls": "r"}, {"name": "Main St", "cells": [{"txt": "10:22", "cls": "c t gone"}, {"txt": "11:22", "cls": "c t gone"}, {"txt": "12:22", "cls": "c t next pm"}, {"txt": "1:22", "cls": "c t later pm"}, {"txt": "2:22", "cls": "c t later pm"}], "cls": "r"}, {"name": "Rogers Park", "cells": [{"txt": "10:25", "cls": "c t gone"}, {"txt": "11:25", "cls": "c t gone"}, {"txt": "12:25", "cls": "c t next pm"}, {"txt": "1:25", "cls": "c t later pm"}, {"txt": "2:25", "cls": "c t later pm"}], "cls": "r"}, {"name": "Peterson/Ridge", "cells": [{"txt": "10:28", "cls": "c t gone"}, {"txt": "11:28", "cls": "c t gone"}, {"txt": "12:28", "cls": "c t next pm"}, {"txt": "1:28", "cls": "c t later pm"}, {"txt": "2:28", "cls": "c t later pm"}], "cls": "r home"}, {"name": "Ravenswood", "cells": [{"txt": "10:32", "cls": "c t gone"}, {"txt": "11:32", "cls": "c t gone"}, {"txt": "12:32", "cls": "c t next pm"}, {"txt": "1:32", "cls": "c t later pm"}, {"txt": "2:32", "cls": "c t later pm"}], "cls": "r"}, {"name": "Clybourn", "cells": [{"txt": "10:39", "cls": "c t gone"}, {"txt": "11:39", "cls": "c t gone"}, {"txt": "12:39", "cls": "c t next pm"}, {"txt": "1:39", "cls": "c t later pm"}, {"txt": "2:39", "cls": "c t later pm"}], "cls": "r"}, {"name": "Chicago OTC", "cells": [{"txt": "10:50", "cls": "c t gone"}, {"txt": "11:50", "cls": "c t gone"}, {"txt": "12:50", "cls": "c t next pm"}, {"txt": "1:50", "cls": "c t later pm"}, {"txt": "2:50", "cls": "c t later pm"}], "cls": "r end"}] };
+}
+}
+</script>
+</body>
+</html>

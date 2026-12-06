@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next Stop</title>
+<meta name="description" content="Live Chicago trains (Metra and the CTA &#x27;L&#x27;) on a fast, phone-friendly board and map that you host yourself.">
+<style>
+:root{--bg:#fbfaf7;--fg:#1d1d1f;--dim:#5f6268;--line:#e3e1dc;--card:#fff;--accent:#1F6FEB}
+@media (prefers-color-scheme:dark){:root{--bg:#121214;--fg:#f1f1f3;--dim:#a3a6ad;--line:#2a2b30;--card:#1b1c20}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:880px;margin:0 auto;padding:48px 20px 64px}
+header{display:flex;gap:18px;align-items:center;margin-bottom:8px}header img{width:64px;height:64px;border-radius:14px}
+h1{font-size:2.2rem;line-height:1.15;margin:0}h2{font-size:1.15rem;margin:40px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.tag{color:var(--dim);margin:6px 0 0}p{margin:10px 0}a{color:var(--accent)}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 6px}.btns a{display:inline-block;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-weight:600}
+.btns a.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+ul.links{list-style:none;padding:0;margin:0}ul.links li{padding:10px 0;border-bottom:1px solid var(--line)}ul.links li:last-child{border:0}
+ul.links b{display:block}ul.links span{color:var(--dim);font-size:.94rem}
+.shots{display:flex;gap:12px;overflow-x:auto;padding:6px 0}.shots img{height:380px;border-radius:12px;border:1px solid var(--line)}
+ul.feat{padding-left:20px}footer{margin-top:48px;color:var(--dim);font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<header><img src="https://raw.githubusercontent.com/heyimdownhere/next-stop/main/web/icon-192.png" alt=""><div><h1>Next Stop</h1><p class="tag">Live Chicago trains (Metra and the CTA &#x27;L&#x27;) on a fast, phone-friendly board and map that you host yourself.</p></div></header>
+<div class="btns"><a class="primary" href="https://github.com/heyimdownhere/next-stop#install-on-unraid">Install on Unraid</a><a class="" href="https://github.com/heyimdownhere/next-stop#readme">README</a><a class="" href="https://github.com/heyimdownhere/next-stop#home-assistant-morning-train-notification">Home Assistant</a><a class="" href="https://github.com/heyimdownhere/next-stop#api">API</a></div>
+<p>Next Stop is a self-hosted web app. It runs in Docker on a home server (an Unraid template is included), and you open it in a browser on any phone, tablet or computer on your network. Add it to your home screen and it works like an app. Every push to <code>main</code> publishes a ready-to-run image, <code>ghcr.io/heyimdownhere/next-stop:latest</code>.</p><p>Uses Metra's and CTA's public data. Not sponsored, affiliated, or operated by Metra or CTA.</p>
+<div class="shots"><img src="screenshots/phone-board.png" alt="Next trains board" loading="lazy"><img src="screenshots/phone-train.png" alt="A train&#x27;s stops" loading="lazy"><img src="screenshots/phone-map.png" alt="Map framed on the commute" loading="lazy"><img src="screenshots/phone-cta.png" alt="CTA arrivals" loading="lazy"><img src="screenshots/phone-settings.png" alt="Settings" loading="lazy"></div>
+<h2>What it does</h2>
+<ul class="feat"><li><b>When's my next train, and is it on time?</b> Live departures with delays, the reason when Metra posts one, and minutes until it leaves.</li><li><b>Where is it right now?</b> A live map of every Metra and CTA 'L' train, and a stop-by-stop view of any one train.</li><li><b>What's left today?</b> The day's remaining trains from your station, plus a line's full printed-style timetable.</li><li><b>Opens on your commute.</b> Mornings open on the trip to work, afternoons on the trip home.</li><li><b>Alerts and reliability.</b> Service alerts behind a bell, and an on-time record for each train at your station.</li><li><b>An API</b> for Home Assistant automations and dashboards.</li></ul>
+<h2>Docs</h2>
+<ul class="links"><li><b><a href="https://github.com/heyimdownhere/next-stop/blob/main/README.md">README</a></b><span>Install, features, configuration, Home Assistant and the API.</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/blob/main/docs/home-assistant.yaml">Home Assistant example</a></b><span>REST sensors and a morning train notification.</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/blob/main/TODO.md">To-do</a></b><span>What&#x27;s planned next.</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/blob/main/docs/CTA-TODO.md">CTA to-do</a></b><span>CTA &#x27;L&#x27; support: done and still open.</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/blob/main/docs/SPEED-SECURITY-TODO.md">Speed and security to-do</a></b><span>Performance and hardening work.</span></li></ul>
+<h2>Design work</h2>
+<p>Mockups made while designing the Next Stop app. The source of each design is in the repo; the claude.ai links open the live canvas and only work for the owner.</p>
+<ul class="links"><li><b><a href="https://github.com/heyimdownhere/next-stop/tree/main/docs/design/icons">App icon concepts</a></b><span>3D, Chicago, neon and night icon directions.</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/tree/main/docs/design/schedule-page">Schedule page mockups</a></b><span>Timetable grid, printed-style and trip layouts for the full schedule. <a href="https://claude.ai/artifact/68viquUyaVpujQ4SwUuuLP">Live canvas</a> (owner only)</span></li><li><b><a href="https://github.com/heyimdownhere/next-stop/tree/main/docs/design/unraid-dark">Unraid Dark theme</a></b><span>Desktop and phone boards in an Unraid-style dark theme. <a href="https://claude.ai/artifact/4qsuMg9wNW9XKbSAqB1nUV">Live canvas</a> (owner only)</span></li><li><b><a href="https://claude.ai/artifact/Awyw9oFPaSePDCFjnS9qSv">Home Assistant alerts guide</a></b><span>A longer guide to alerts and a trip picker in Home Assistant (claude.ai doc; owner only).</span></li></ul>
+<footer>Next Stop · <a href="https://github.com/heyimdownhere/next-stop">Source on GitHub</a></footer>
+</main>
+</body>
+</html>

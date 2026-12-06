@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Printed timetable, dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0f1216}
+a{color:#4ea1ff}a:hover{color:#8cc2ff}
+
+.g{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.g th,.g td{height:28px;padding:0 6px;white-space:nowrap}
+.sn{position:sticky;left:0;z-index:1;background:#161b22;text-align:left;font-size:13px;font-weight:500;color:#d4dbe3;width:112px;min-width:112px;max-width:112px;overflow:hidden;text-overflow:ellipsis;border-right:2px solid #3a4452}
+.c{text-align:center;font-size:13px;min-width:52px;color:#e6edf3}
+.h{position:sticky;top:0;background:#1d232c;text-align:center;min-width:52px}
+.num{font-size:14px;font-weight:800;color:#e6edf3;height:30px !important;vertical-align:bottom;padding-bottom:2px !important}
+.sub{font-size:10px;font-weight:700;letter-spacing:.06em;color:#8b96a5;height:20px !important;border-bottom:2px solid #3a4452}
+.corner{position:sticky;left:0;z-index:2;background:#1d232c;text-align:left;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8b96a5;border-right:2px solid #3a4452}
+.home .sn{background:#16304d;color:#ffffff;font-weight:700;box-shadow:inset 3px 0 0 #4ea1ff}
+.gone{color:#6b7684}
+.next{background:rgba(78,161,255,.12)}
+.h.next{background:#1b3150;box-shadow:inset 0 3px 0 #4ea1ff}
+.target{box-shadow:inset 0 0 0 2px #f5b942;border-radius:5px;font-weight:800;color:#ffffff}
+
+.g td,.g th.sn{border-bottom:1px solid #262d37}
+.c{border-left:1px solid #262d37}
+.h{border-left:1px solid #262d37}
+.r.z td,.r.z .sn{background:#20262f}
+.r.z.home .sn{background:#16304d}
+.noon{border-left:3px solid #8b96a5 !important}
+.p{font-weight:700}
+
+</style>
+</helmet>
+<div style="width: 390px; height: 1260px; box-sizing: border-box; background: #0f1216; color: #e6edf3; font-family: system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px 4px">
+<button type="button" aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #e6edf3"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="background: #008000; color: #ffffff; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px">UP-N</span><b style="font-size: 17px; color: #e6edf3">Union Pacific North</b></div>
+<span style="font-size: 12px; color: #8b96a5">36 trains · today, Tue, Nov 17</span></div></div>
+<div style="margin: 4px 12px 8px; padding: 8px; display: flex; flex-direction: column; gap: 8px; background: #161b22; border: 1px solid #2a313c; border-radius: 14px">
+<div role="group" aria-label="Day" style="display: flex; gap: 4px; padding: 3px; background: #161b22; border: 1px solid #2a313c; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #2a3340; color: #e6edf3; box-shadow: 0 1px 3px rgba(0,0,0,.3)">Weekday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Saturday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Sunday</button></div>
+<div role="group" aria-label="Direction" style="display: flex; gap: 4px; padding: 3px; background: #161b22; border: 1px solid #2a313c; border-radius: 11px"><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">To Chicago</button><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #2a3340; color: #e6edf3; box-shadow: 0 1px 3px rgba(0,0,0,.3)">From Chicago</button></div>
+<div style="display: flex; gap: 6px">
+<label style="width: 120px; display: flex; flex-direction: column; gap: 2px; padding: 5px 10px 6px; background: #1d232c; border-radius: 10px"><span style="font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8b96a5">Time</span><input value="11:12 AM" style="background: none; border: 0; padding: 0; font: inherit; font-size: 15px; font-weight: 600; color: #e6edf3; width: 100%"></label>
+<label style="flex: 1; display: flex; flex-direction: column; gap: 2px; padding: 5px 10px 6px; background: #1d232c; border-radius: 10px"><span style="font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8b96a5">Station</span><input value="Indian Hill" style="background: none; border: 0; padding: 0; font: inherit; font-size: 15px; font-weight: 600; color: #e6edf3; width: 100%"></label>
+</div></div>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 0 14px 8px; font-size: 12px; color: #8b96a5"><span>AM / PM under each train</span><span><b style="color: #e6edf3">PM</b> in bold</span><span>Blank: doesn’t stop</span><span style="margin-left: auto; color: #e6edf3; font-weight: 600">#327 at 12:08 PM</span></div>
+<div style="flex: 1; min-height: 0; overflow: hidden; border-top: 1px solid #2a313c">
+<table class="g"><thead><tr><th class="corner num"></th><th class="h num gone">323</th><th class="h num next noon">327</th><th class="h num ">331</th><th class="h num ">335</th><th class="h num ">337</th><th class="h num ">339</th></tr><tr><th class="corner sub">Station</th><th class="h sub gone">AM</th><th class="h sub next noon">NEXT</th><th class="h sub ">PM</th><th class="h sub ">PM</th><th class="h sub ">PM</th><th class="h sub ">PM</th></tr></thead><tbody><tr class="r"><th class="sn" scope="row">Chicago OTC</th><td class="c gone">10:32</td><td class="c next noon">11:32</td><td class="c  p">12:32</td><td class="c  p">1:32</td><td class="c  p">2:02</td><td class="c  p">2:32</td></tr><tr class="r z"><th class="sn" scope="row">Clybourn</th><td class="c gone">10:40</td><td class="c next noon">11:40</td><td class="c  p">12:40</td><td class="c  p">1:40</td><td class="c  p">2:10</td><td class="c  p">2:40</td></tr><tr class="r"><th class="sn" scope="row">Ravenswood</th><td class="c gone">10:45</td><td class="c next noon">11:45</td><td class="c  p">12:45</td><td class="c  p">1:45</td><td class="c  p">2:15</td><td class="c  p">2:45</td></tr><tr class="r z"><th class="sn" scope="row">Peterson/Ridge</th><td class="c gone">10:48</td><td class="c next noon">11:48</td><td class="c  p">12:48</td><td class="c  p">1:48</td><td class="c  p">2:18</td><td class="c  p">2:48</td></tr><tr class="r"><th class="sn" scope="row">Rogers Park</th><td class="c gone">10:52</td><td class="c next noon">11:52</td><td class="c  p">12:52</td><td class="c  p">1:52</td><td class="c  p">2:22</td><td class="c  p">2:52</td></tr><tr class="r z"><th class="sn" scope="row">Main St</th><td class="c gone">10:55</td><td class="c next noon">11:55</td><td class="c  p">12:55</td><td class="c  p">1:55</td><td class="c  p">2:25</td><td class="c  empty"></td></tr><tr class="r"><th class="sn" scope="row">Evanston Davis</th><td class="c gone">10:58</td><td class="c next noon">11:58</td><td class="c  p">12:58</td><td class="c  p">1:58</td><td class="c  p">2:28</td><td class="c  p">2:57</td></tr><tr class="r z"><th class="sn" scope="row">Central St</th><td class="c gone">11:01</td><td class="c next noon p">12:01</td><td class="c  p">1:01</td><td class="c  p">2:01</td><td class="c  p">2:31</td><td class="c  empty"></td></tr><tr class="r"><th class="sn" scope="row">Wilmette</th><td class="c gone">11:04</td><td class="c next noon p">12:04</td><td class="c  p">1:04</td><td class="c  p">2:04</td><td class="c  p">2:34</td><td class="c  p">3:01</td></tr><tr class="r z"><th class="sn" scope="row">Kenilworth</th><td class="c gone">11:06</td><td class="c next noon p">12:06</td><td class="c  p">1:06</td><td class="c  p">2:06</td><td class="c  p">2:36</td><td class="c  empty"></td></tr><tr class="r home"><th class="sn" scope="row">Indian Hill</th><td class="c gone">11:08</td><td class="c next noon p target">12:08</td><td class="c  p">1:08</td><td class="c  p">2:08</td><td class="c  p">2:38</td><td class="c  empty"></td></tr><tr class="r z"><th class="sn" scope="row">Winnetka</th><td class="c gone">11:10</td><td class="c next noon p">12:10</td><td class="c  p">1:10</td><td class="c  p">2:10</td><td class="c  p">2:40</td><td class="c  p">3:05</td></tr><tr class="r"><th class="sn" scope="row">Hubbard Woods</th><td class="c gone">11:13</td><td class="c next noon p">12:13</td><td class="c  p">1:13</td><td class="c  p">2:13</td><td class="c  p">2:43</td><td class="c  empty"></td></tr><tr class="r z"><th class="sn" scope="row">Glencoe</th><td class="c gone">11:16</td><td class="c next noon p">12:16</td><td class="c  p">1:16</td><td class="c  p">2:16</td><td class="c  p">2:46</td><td class="c  p">3:09</td></tr><tr class="r"><th class="sn" scope="row">Braeside</th><td class="c gone">11:20</td><td class="c next noon p">12:20</td><td class="c  p">1:20</td><td class="c  p">2:20</td><td class="c  p">2:50</td><td class="c  empty"></td></tr><tr class="r z"><th class="sn" scope="row">Ravinia</th><td class="c gone">11:23</td><td class="c next noon p">12:23</td><td class="c  p">1:23</td><td class="c  p">2:23</td><td class="c  p">2:53</td><td class="c  empty"></td></tr><tr class="r"><th class="sn" scope="row">Highland Park</th><td class="c gone">11:26</td><td class="c next noon p">12:26</td><td class="c  p">1:26</td><td class="c  p">2:26</td><td class="c  p">2:56</td><td class="c  p">3:14</td></tr><tr class="r z"><th class="sn" scope="row">Highwood</th><td class="c gone">11:29</td><td class="c next noon p">12:29</td><td class="c  p">1:29</td><td class="c  p">2:29</td><td class="c  p">2:59</td><td class="c  p">3:17</td></tr><tr class="r"><th class="sn" scope="row">Fort Sheridan</th><td class="c gone">11:31</td><td class="c next noon p">12:31</td><td class="c  p">1:31</td><td class="c  p">2:31</td><td class="c  p">3:01</td><td class="c  p">3:19</td></tr><tr class="r z"><th class="sn" scope="row">Lake Forest</th><td class="c gone">11:35</td><td class="c next noon p">12:35</td><td class="c  p">1:35</td><td class="c  p">2:35</td><td class="c  p">3:05</td><td class="c  p">3:23</td></tr><tr class="r"><th class="sn" scope="row">Lake Bluff</th><td class="c gone">11:39</td><td class="c next noon p">12:39</td><td class="c  p">1:39</td><td class="c  p">2:39</td><td class="c  p">3:09</td><td class="c  p">3:27</td></tr><tr class="r z"><th class="sn" scope="row">Great Lakes</th><td class="c gone">11:43</td><td class="c next noon p">12:43</td><td class="c  p">1:43</td><td class="c  p">2:43</td><td class="c  p">3:13</td><td class="c  p">3:31</td></tr><tr class="r"><th class="sn" scope="row">North Chicago</th><td class="c gone">11:48</td><td class="c next noon p">12:48</td><td class="c  p">1:48</td><td class="c  p">2:48</td><td class="c  p">3:18</td><td class="c  p">3:36</td></tr><tr class="r z"><th class="sn" scope="row">Waukegan</th><td class="c gone">11:54</td><td class="c next noon p">12:54</td><td class="c  p">1:54</td><td class="c  p">2:54</td><td class="c  p">3:22</td><td class="c  p">3:42</td></tr><tr class="r"><th class="sn" scope="row">Zion</th><td class="c gone empty"></td><td class="c next noon empty"></td><td class="c  empty"></td><td class="c  empty"></td><td class="c  p">3:31</td><td class="c  empty"></td></tr><tr class="r z"><th class="sn" scope="row">Winthrop Harbor</th><td class="c gone empty"></td><td class="c next noon empty"></td><td class="c  empty"></td><td class="c  empty"></td><td class="c  p">3:35</td><td class="c  empty"></td></tr><tr class="r"><th class="sn" scope="row">Kenosha</th><td class="c gone empty"></td><td class="c next noon empty"></td><td class="c  empty"></td><td class="c  empty"></td><td class="c  p">3:45</td><td class="c  empty"></td></tr></tbody></table>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 390, "height": 1260}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

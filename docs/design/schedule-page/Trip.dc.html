@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UP-N schedule: my trip</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#0f1216}
+a{color:#4ea1ff}a:hover{color:#8cc2ff}
+
+.trip{display:grid;grid-template-columns:76px 1fr auto;align-items:center;gap:10px;min-height:64px;padding:8px 14px;border-bottom:1px solid #222a34;background:none;border-left:0;border-right:0;border-top:0;width:100%;text-align:left;font:inherit;color:#e6edf3;font-variant-numeric:tabular-nums}
+.trip.next{background:#16263a;box-shadow:inset 3px 0 0 #4ea1ff}
+
+</style>
+</helmet>
+<div style="width: 390px; height: 980px; box-sizing: border-box; background: #0f1216; color: #e6edf3; font-family: system-ui, -apple-system, &#39;Segoe UI&#39;, Roboto, sans-serif; display: flex; flex-direction: column; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px 6px">
+<button type="button" aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #e6edf3; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="background: #008000; color: #ffffff; font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 5px">UP-N</span><b style="font-size: 17px; color: #e6edf3">Union Pacific North</b></div>
+<span style="font-size: 12px; color: #8b96a5">Schedule effective Nov 16, 2026</span>
+</div>
+<button type="button" aria-label="Print or save the schedule" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; background: none; border: 0; color: #8b96a5; border-radius: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg></button>
+</div>
+<div style="margin: 4px 12px 10px; display: flex; align-items: stretch; gap: 8px; background: #161b22; border: 1px solid #2a313c; border-radius: 14px; padding: 6px 6px 6px 14px">
+<div style="flex: 1; display: flex; flex-direction: column">
+<label style="display: flex; flex-direction: column; gap: 1px; padding: 6px 0"><span style="font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8b96a5">From</span><input value="Peterson/Ridge" style="background: none; border: 0; padding: 0; font: inherit; font-size: 16px; font-weight: 600; color: #e6edf3"></label>
+<div style="height: 1px; background: #2a313c"></div>
+<label style="display: flex; flex-direction: column; gap: 1px; padding: 6px 0"><span style="font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8b96a5">To</span><input value="Chicago OTC" style="background: none; border: 0; padding: 0; font: inherit; font-size: 16px; font-weight: 600; color: #e6edf3"></label>
+</div>
+<button type="button" aria-label="Swap From and To" style="width: 44px; align-self: center; height: 44px; display: flex; align-items: center; justify-content: center; background: #1d232c; border: 1px solid #2a313c; border-radius: 10px; color: #e6edf3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/></svg></button>
+</div>
+<div style="padding: 0 12px 10px"><div role="group" aria-label="Day" style="display: flex; gap: 4px; padding: 3px; background: #161b22; border: 1px solid #2a313c; border-radius: 11px"><button type="button" aria-pressed="true" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: #2a3340; color: #e6edf3; box-shadow: 0 1px 3px rgba(0,0,0,.3)">Weekday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Saturday</button><button type="button" aria-pressed="false" style="flex: 1; min-height: 36px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 600; background: none; color: #8b96a5">Sunday</button></div></div>
+<div style="display: flex; justify-content: space-between; align-items: baseline; padding: 4px 14px 8px">
+<b style="font-size: 13px; color: #e6edf3">35 trains today · every ride 22 min</b>
+<span style="font-size: 12px; color: #8b96a5">Tue, Nov 17</span>
+</div>
+<button type="button" style="margin: 0 12px 6px; min-height: 40px; border: 1px dashed #2a313c; border-radius: 10px; background: none; color: #8b96a5; font: inherit; font-size: 13px">Show 4 earlier trains</button>
+<div style="flex: 1; min-height: 0; overflow: hidden; border-top: 1px solid #2a313c">
+<sc-for list="{{rows}}" as="t" hint-placeholder-count="10">
+<button type="button" class="{{t.cls}}">
+<span style="display: flex; align-items: baseline; gap: 3px"><b style="font-size: 22px; font-weight: 700; letter-spacing: -.01em">{{t.dep}}</b><span style="font-size: 11px; color: #8b96a5">{{t.dap}}</span></span>
+<span style="display: flex; flex-direction: column; gap: 3px; min-width: 0">
+<span style="font-size: 14px; color: #e6edf3">→ {{t.arr}} <span style="color: #8b96a5">· {{t.dur}}</span></span>
+<span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #8b96a5"><sc-if value="{{t.exp}}" hint-placeholder-val="{{ false }}"><span style="font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #1a1300; background: #f5b942; padding: 1px 5px; border-radius: 4px">Express</span></sc-if>{{t.stops}} · {{t.no}}</span>
+</span>
+<sc-if value="{{t.next}}" hint-placeholder-val="{{ false }}"><span style="font-size: 12px; font-weight: 700; color: #8cc2ff; text-align: right">Next<br>in {{t.until}}</span></sc-if>
+<sc-if value="{{t.later}}" hint-placeholder-val="{{ true }}"><span style="font-size: 12px; color: #8b96a5; text-align: right">{{t.until}}</span></sc-if>
+</button>
+</sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 390, "height": 980}}'>
+class Component extends DCLogic {
+renderVals() {
+const rows = [{"dep": "7:18", "dap": "AM", "arr": "7:40 AM", "dur": "22 min", "no": "#306", "exp": true, "stops": "2 stops", "next": true, "until": "8 min", "cls": "trip next"}, {"dep": "7:35", "dap": "AM", "arr": "7:57 AM", "dur": "22 min", "no": "#308", "exp": false, "stops": "2 stops", "next": false, "until": "25 min", "cls": "trip"}, {"dep": "7:48", "dap": "AM", "arr": "8:10 AM", "dur": "22 min", "no": "#310", "exp": true, "stops": "2 stops", "next": false, "until": "38 min", "cls": "trip"}, {"dep": "8:05", "dap": "AM", "arr": "8:27 AM", "dur": "22 min", "no": "#312", "exp": false, "stops": "2 stops", "next": false, "until": "55 min", "cls": "trip"}, {"dep": "8:13", "dap": "AM", "arr": "8:35 AM", "dur": "22 min", "no": "#392", "exp": false, "stops": "2 stops", "next": false, "until": "1 hr 3 min", "cls": "trip"}, {"dep": "8:18", "dap": "AM", "arr": "8:40 AM", "dur": "22 min", "no": "#314", "exp": true, "stops": "2 stops", "next": false, "until": "1 hr 8 min", "cls": "trip"}, {"dep": "8:35", "dap": "AM", "arr": "8:57 AM", "dur": "22 min", "no": "#316", "exp": false, "stops": "2 stops", "next": false, "until": "1 hr 25 min", "cls": "trip"}, {"dep": "8:48", "dap": "AM", "arr": "9:10 AM", "dur": "22 min", "no": "#318", "exp": true, "stops": "2 stops", "next": false, "until": "1 hr 38 min", "cls": "trip"}, {"dep": "9:05", "dap": "AM", "arr": "9:27 AM", "dur": "22 min", "no": "#320", "exp": false, "stops": "2 stops", "next": false, "until": "1 hr 55 min", "cls": "trip"}, {"dep": "9:18", "dap": "AM", "arr": "9:40 AM", "dur": "22 min", "no": "#322", "exp": true, "stops": "2 stops", "next": false, "until": "2 hr 8 min", "cls": "trip"}, {"dep": "9:35", "dap": "AM", "arr": "9:57 AM", "dur": "22 min", "no": "#324", "exp": false, "stops": "2 stops", "next": false, "until": "2 hr 25 min", "cls": "trip"}, {"dep": "10:28", "dap": "AM", "arr": "10:50 AM", "dur": "22 min", "no": "#326", "exp": false, "stops": "2 stops", "next": false, "until": "3 hr 18 min", "cls": "trip"}];
+return { rows: rows.map((r) => ({ ...r, later: !r.next })) };
+}
+}
+</script>
+</body>
+</html>
