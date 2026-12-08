@@ -9,8 +9,8 @@
     a cancelled train on the leg you're on now (home -> work before the switch
     time, work -> home after it), within the next CANCEL_AHEAD.
 
-Home, work, workdays and the switch time are the server's commute profile
-(Settings → Home and work), the same for every device. What each device gets,
+Home, work, workdays and the switch time are the commute profile of the
+device's account (Settings → Home and work). What each device gets,
 and when, is its own (Device.leave_morning etc. in stop_alerts.py). Each
 notification is sent once: its key is remembered on the device for two days.
 Line news isn't sent at night (QUIET_FROM to QUIET_UNTIL); anything still
@@ -24,6 +24,8 @@ import logging
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Callable
+
+from .identity import as_user
 
 if TYPE_CHECKING:
     from .stop_alerts import Device, StopAlerts
@@ -162,9 +164,14 @@ class CommuteAlerts:
         devices = [d for d in self.alerts.devices.values() if d.line_news or d.leave_morning or d.leave_evening]
         if not devices:
             return
-        p = self.profile()
+        profiles: dict[str | None, dict] = {}
         changed = False
         for device in devices:
+            # Each account's own home/work (None: the owner's).
+            if device.user not in profiles:
+                with as_user(device.user):
+                    profiles[device.user] = self.profile()
+            p = profiles[device.user]
             for key, sent_at in list(device.news_sent.items()):
                 if now - sent_at > KEEP_SENT:
                     del device.news_sent[key]

@@ -228,7 +228,7 @@ Open the app at `https://<machine>.<tailnet>.ts.net:8443`. No app setting change
 
 ### Security
 
-The app has no login: anyone who can reach the port can read your home and work stations and change them. Keep it on your home network or a private network (above). Beyond that:
+The app has no login of its own: anyone who can reach the port can read your home and work stations and change them. Keep it on your home network or a private network (above), or share it through Cloudflare Access (below). Beyond that:
 
 - **`ALLOWED_HOSTS`**: the names you open the app by. Requests for any other name are refused, which stops a web page you visit from reaching the app through a trick called DNS rebinding. If it's empty (the default), the app answers to IP addresses (e.g. `http://192.168.1.20:8080`), `localhost` and Tailscale names (`*.ts.net`) only. **If you open the app by another name** (e.g. `nextstop.lan`), list it, together with any address you use: `ALLOWED_HOSTS=192.168.1.20,nextstop.lan`. A leading `*.` matches any subdomain (`*.home.arpa`), and `*` accepts any name (not recommended: it turns the protection off).
 - **`ADMIN_TOKEN`** (optional): set it, and changing settings (home, work, switch time) needs it. The app asks for it once on each device and remembers it there. Reading boards and maps never needs it. Supports `ADMIN_TOKEN_FILE` for Docker secrets.
@@ -238,6 +238,22 @@ The app has no login: anyone who can reach the port can read your home and work 
 - Settings changes are limited to 64 KB and checked before anything is saved. At most two CSV exports run at once.
 - **Spam protection:** each device may make up to `CLIENT_REQUESTS_PER_MINUTE` API requests a minute (600, in bursts of up to 120). The app itself makes about 7 when it opens and 3 every 30 seconds, so this only stops something hitting the server over and over; it gets "429 Too many requests" until it slows down. Map tiles and the app's files don't count. If the app sits behind a reverse proxy, all devices may share the proxy's address and so one allowance: raise the number, or set `0` to turn it off.
 - **The image** installs only package files whose hashes match `requirements-lock.txt`. CI checks those packages and the built image for known vulnerabilities before publishing.
+
+### Sign-in with Cloudflare Access (optional: sharing with friends)
+
+To open the app from the internet, put it behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) (free for up to 50 people) instead of exposing the port. Access does the sign-in (Google, a one-time email code, …) and only lets in the emails you list. The app then gives **every person their own account**: their own home, work, switch time and workdays, and their own stop alerts and commute notifications with their own ntfy topic, which follow them to any phone or computer they sign in on.
+
+1. In Cloudflare Zero Trust, add a sign-in method (e.g. Google) and a **self-hosted application** for the name(s) you'll use, e.g. `trains.example.com`, with a policy that allows your list of emails. Copy the application's **AUD tag**.
+2. Point a Cloudflare Tunnel route for that name at the app (`http://<server-ip>:<port>`). Create the Access application **first**, so the name is never reachable without it.
+3. Set `ACCESS_HOSTS` (those names), `ACCESS_TEAM` (`yourteam.cloudflareaccess.com`), `ACCESS_AUD` and `OWNER_EMAIL` (your own email).
+
+How it behaves:
+
+- A request for one of `ACCESS_HOSTS` must carry Access's signed token (`Cf-Access-Jwt-Assertion`). The app checks its signature against your team's published keys, its audience, issuer and expiry, and refuses the request (403) otherwise. So a request that somehow reached the app without going through Access gets nothing.
+- `OWNER_EMAIL`, and **everyone opening the app by any other name** (its IP address, Tailscale), is the owner: the settings and devices the app had before accounts, and the `HOME_STATION`/`WORK_STATION` fallbacks. Other accounts start empty and never see the owner's stations.
+- Each account's settings are kept in `/config/users/<key>/` (the key is a hash of the email; the email isn't in any file name). Its stop alerts are one "device" per account in `stop-alert-devices.json`.
+- The spam limit counts per account (through Cloudflare everyone arrives from the same address).
+- ⚙ Settings shows **Account**: who you're signed in as, and **Sign out**.
 
 ### docker compose
 
@@ -308,6 +324,10 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `STOP_ALERTS` | `true` | Stop alerts through ntfy (see "Stop alerts"). `false` turns them off. |
 | `NTFY_URL` | `https://ntfy.sh` | Your own ntfy server, if you run one. |
 | `NTFY_TOKEN` | *(empty)* | ntfy access token, for a server or topic that needs one. Or `NTFY_TOKEN_FILE`. |
+| `ACCESS_HOSTS` | *(empty)* | Names reached through Cloudflare Access, comma-separated: each signed-in email gets its own account (see "Sign-in with Cloudflare Access"). Requests for them need a valid Access token. |
+| `ACCESS_TEAM` | *(empty)* | Your Zero Trust team domain, e.g. `yourteam.cloudflareaccess.com`. |
+| `ACCESS_AUD` | *(empty)* | The Access application's AUD tag. |
+| `OWNER_EMAIL` | *(empty)* | Your own email: signed in with it, you are the owner (the original settings and devices). |
 | `PUID` / `PGID` | `99` / `100` | User and group the app runs as inside the container (see "Security"). |
 | `EXPORT_MAX_ROWS` | `250000` | Most rows one CSV export returns (1,000–5,000,000). See "Exports". |
 | `MAP_DOWNLOAD` | `true` | Download the self-hosted map (see "The map"). `false` skips it. |

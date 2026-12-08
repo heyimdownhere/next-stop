@@ -2117,6 +2117,7 @@
     if (on) {
       document.body.classList.add("settings-open");
       fillSettings();
+      fillAccount();
       fillStopAlerts();
       loadStopAlerts();
       window.scrollTo(0, 0);
@@ -2134,6 +2135,19 @@
   $("settings-back").addEventListener("click", closeSettings);
   $("settings-done").addEventListener("click", closeSettings);
   $("settings-commute-edit").addEventListener("click", () => openCommute());
+
+  // Signed in through Cloudflare Access: who you are, and a way out. Your own
+  // account (not the server's owner) has its commute and alerts for itself.
+  async function fillAccount() {
+    let me;
+    try { me = await api("/api/me"); } catch (e) { return; }
+    const own = me.account === "user";
+    $("account-card").hidden = !me.sign_out;
+    $("account-email").textContent = me.email || "";
+    if (me.sign_out) $("account-sign-out").href = me.sign_out;
+    $("commute-scope").textContent = own ? "Your account" : "All devices";
+    $("stop-alerts-scope").textContent = own ? "Your account" : "This device";
+  }
 
   function fillSettings() {
     const cta = CTA.active();

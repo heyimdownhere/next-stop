@@ -286,16 +286,19 @@ class HostCheck:
     `allowed` empty: IP addresses, localhost and Tailscale (*.ts.net) names.
     Names listed: those (a leading "*." matches any subdomain) plus localhost.
     "*": anything.
+    `access`: ACCESS_HOSTS, allowed on top of either (Identity then requires
+    a Cloudflare Access token for them).
     """
 
     LOCAL = ("localhost", "127.0.0.1", "::1")
 
-    def __init__(self, app: ASGIApp, allowed: tuple[str, ...] = ()):
+    def __init__(self, app: ASGIApp, allowed: tuple[str, ...] = (), access: tuple[str, ...] = ()):
         self.app = app
         self.any = "*" in allowed
-        self.names = {h for h in allowed if not h.startswith("*.")}
+        self.names = {h for h in allowed if not h.startswith("*.")} | set(access)
         self.suffixes = tuple(h[1:] for h in allowed if h.startswith("*."))
         self.default = not allowed
+        self.access = frozenset(access)
 
     @staticmethod
     def host_name(raw: str) -> str:
@@ -305,7 +308,7 @@ class HostCheck:
         return raw.rsplit(":", 1)[0] if raw.count(":") == 1 else raw
 
     def allows(self, host: str) -> bool:
-        if self.any or host in self.LOCAL:
+        if self.any or host in self.LOCAL or host in self.access:
             return True
         if self.default:
             try:
@@ -391,9 +394,16 @@ class ClientLimit:
         c[0] -= 1
         return True
 
+    @staticmethod
+    def client_key(scope: Scope) -> str:
+        """A signed-in account (Identity runs first) by its email: through
+        Cloudflare every account arrives from the same address. Else the IP."""
+        email = (scope.get("state") or {}).get("email")
+        return f"user:{email}" if email else (scope.get("client") or ("unknown",))[0]
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (scope["type"] != "http" or not scope["path"].startswith(self.PREFIXES)
-                or self.allow((scope.get("client") or ("unknown",))[0], time.monotonic())):
+                or self.allow(self.client_key(scope), time.monotonic())):
             await self.app(scope, receive, send)
             return
         start, body = _plain_response(429, "Too many requests. Slow down and try again in a moment.",
