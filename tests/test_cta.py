@@ -315,7 +315,14 @@ def test_key_never_reaches_the_log(caplog):
 
 
 # ---- schedule download -------------------------------------------------------------------
-def test_download_then_unchanged_check_is_one_small_request(tmp_path):
+def test_download_then_unchanged_check_is_one_small_request(tmp_path, monkeypatch):
+    # The sample schedule runs in November 2026; the download is checked for trains
+    # in the coming week from "today", so make today a day in it.
+    class Nov9(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 9, 8, 0, tzinfo=tz)
+    monkeypatch.setattr("app.cta.datetime", Nov9)
     calls = []
 
     def handler(req: httpx.Request):

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 from .commute import SettingsChange, clean_changes, commute_leg
 from .config import Settings
 from .tracker import AmbiguousStation, SameStation, Tracker, WrongDirection, normalize_direction
+from .identity import current_user
 from .user_settings import UserSettings
 from .util import NO_STORE, csv_response, json_response as _json
 
@@ -136,10 +137,12 @@ class MetraCommute:
         cfg = self.store.load() if cfg is None else cfg
         settings, tracker = self.settings, self.tracker
         loaded = tracker.static is not None
+        # HOME_STATION etc. are the owner's; another account starts empty.
+        env = loaded and current_user.get() is None
         out: dict = {}
         if cfg["home_station"]:
             out.update(home_station=cfg["home_station"], home_dest=cfg["home_dest"], source="app")
-        elif loaded and settings.home_station:
+        elif env and settings.home_station:
             home_id = self._env_station("HOME_STATION", settings.home_station)
             out.update(home_station=home_id,
                        home_dest=self._env_station("HOME_DESTINATION", settings.home_destination) if home_id else None,
@@ -149,7 +152,7 @@ class MetraCommute:
         if cfg["work_station"]:
             out.update(work_station=cfg["work_station"], work_source="app")
         else:
-            work_id = self._env_station("WORK_STATION", settings.work_station) if loaded else None
+            work_id = self._env_station("WORK_STATION", settings.work_station) if env else None
             out.update(work_station=work_id, work_source="env" if work_id else None)
         out["switch_time"] = cfg["switch_time"] or settings.commute_switch_time
         out["work_days"] = list(cfg["work_days"] if cfg["work_days"] is not None else settings.work_days)
@@ -356,7 +359,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
     # ---- settings and the boards built on them -----------------------------------------
     @r.get("/settings")
     def get_settings():
-        """Settings shared by all devices, e.g. the home station.
+        """Your settings (your account's, shared by your devices), e.g. the home station.
 
         `source` says where the home station came from: "app" (saved with
         "Set as home"), "env" (HOME_STATION), or null (none).
