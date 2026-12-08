@@ -36,7 +36,7 @@ Over the first days and weeks:
 - [ ] New since Nov 11: **Clear** button, **Map** tab (map only), station names in the board title move the map, Going-to list only shows stations with a direct train.
 - [ ] If the Unraid template still has `STATIC_CHECK_INTERVAL=300`, change it to `3600` (hourly) or clear it.
 
-- [ ] **Accounts (Cloudflare Access, Dec 8):** sign in on the public address with Google; Settings shows Account with your email and Sign out; your commute and alerts are the same as on Tailscale. A friend on the allow-list starts with an empty commute and gets their own ntfy topic. Add to home screen from the public address keeps the icon and name.
+- [x] **Accounts (Cloudflare Access, Dec 8):** owner sign-in on the phone confirmed Dec 8. Still to see:  Settings shows Account with your email and Sign out; your commute and alerts are the same as on Tailscale. A friend on the allow-list starts with an empty commute and gets their own ntfy topic. Add to home screen from the public address keeps the icon and name.
 
 ## 3. Home Assistant
 
