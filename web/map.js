@@ -599,9 +599,15 @@
         if (!m) {
           // focusAfterOpen: false: opening it (a tap on the board selects the train) must not
           // move focus, or the browser jumps the page to the map and a double-tap misses.
-          const popup = new maplibregl.Popup({ offset: 14, maxWidth: "280px", focusAfterOpen: false }).setHTML(popupHtml(t));
+          // Its text is made when it opens (and kept up to date while open), not for
+          // every train on every poll.
+          const popup = new maplibregl.Popup({ offset: 14, maxWidth: "280px", focusAfterOpen: false });
           const el = trainEl(t);
           const id = t.id;
+          popup.on("open", () => {
+            const cur = lastTrains && lastTrains.trains.find((x) => x.id === id);
+            if (cur) popup.setHTML(popupHtml(cur));
+          });
           el.addEventListener("click", () => {
             const cur = lastTrains && lastTrains.trains.find((x) => x.id === id);
             if (cur) setSelected(cur, true);
@@ -613,7 +619,7 @@
         } else {
           m.setLngLat([t.lon, t.lat]);
           styleTrainEl(m.getElement(), t);
-          m.getPopup().setHTML(popupHtml(t));
+          if (m.getPopup().isOpen()) m.getPopup().setHTML(popupHtml(t));
         }
       }
       for (const [id, m] of trainMarkers) {
