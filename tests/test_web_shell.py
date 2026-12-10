@@ -20,7 +20,7 @@ def _client(tmp_path):
 
 
 def test_service_worker_is_served_at_the_root_and_never_kept_stale(tmp_path):
-    r = _client(tmp_path).get("/sw.js?shell=abc123")
+    r = _client(tmp_path).get("/sw.js")
     assert r.status_code == 200
     assert "javascript" in r.headers["content-type"]
     # Browsers check for a new worker on every visit: it must never be "immutable".

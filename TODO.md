@@ -24,7 +24,7 @@ Over the first days and weeks:
 - [ ] Compare a delayed train's predictions with Metra's own app.
 - [x] **Tracking** badge (GPS-based delay) seen on real trains (e.g. ME #227, ~42 min late, Nov 10).
 - [ ] After about a week, on-time history lines ("90% on time · avg 3 min late") should start appearing. Check that they look sensible.
-- [ ] railsmaps.com: check its license. If reuse is allowed, add it as a basemap in `web/map.js`; otherwise drop it.
+- [x] railsmaps.com: check its license. If reuse is allowed, add it as a basemap in `web/map.js`; otherwise drop it. **Dropped** (checked Dec 10 2026): its Terms & License page (railsmaps.com/terms, section 7) says not to "point another site, application or service at these tile servers" or bulk-download its tiles, and its styling isn't openly licensed. Only its OpenStreetMap data is open (ODbL), and the app already has OSM via the self-hosted map and the OpenRailwayMap tracks overlay.
 
 - [ ] Settings page (gear button): hide the From/Going-to boxes; alerts as a 🔔 bell (default; number = new alerts, red if on your lines), a banner, or off. Check on your phone.
 - [ ] After updating, reopen the app twice: the second open should be noticeably quicker (scripts now come from the phone's cache).
@@ -41,7 +41,7 @@ Over the first days and weeks:
 ## 3. Home Assistant
 
 - [ ] Find your phone's notify service (`notify.mobile_app_…`).
-- [ ] Use `http://<server-ip>:<port>/api/now` as the sensor resource. It returns the right trip for the time of day, so no stations are hard-coded. (`docs/home-assistant.yaml` has a working example using `/api/commute`; swap the URL.)
+- [ ] Use `http://<server-ip>:<port>/api/commute?limit=3` as the sensor resource. With no stations it returns the right trip for the time of day, so none are hard-coded. (`/api/now` picks the same leg but returns the board, which the sensor in `docs/home-assistant.yaml` can't read; the example now uses `/api/commute` without stations.)
 - [ ] Add it to the Home Assistant config as a package; check how `configuration.yaml` is organized first.
 - [ ] Set the notification time and weekdays. Run it manually once to test.
 
@@ -51,10 +51,10 @@ Over the first days and weeks:
 - [ ] **Stop alerts: check in real use.** On your phone, subscribe to its topic from Settings → Stop alerts, send a test, then set 🔔 on a real ride. Compare "Stop before" and "Minutes" timing with when the train actually arrives. Metra only for now.
 - [ ] **New alerts: check in real use.** Delay updates on a late train; Change (this train only) on an alert; a CTA stop alert on a real L ride; Leave now on a workday morning; Line news when Metra posts a schedule change for your line.
 - [ ] **Find my train: check on a real ride.** Needs the https address (README: "Using it away from home", port 8443). Try it moving out on the line, and standing in Union Station or OTC.
-- [ ] **Stop alerts via Home Assistant.** Add a `HomeAssistantNotifier` in `app/stop_alerts.py` (calls `notify.mobile_app_…`; each device would pick its notify service instead of getting a topic) and pick it in `make_notifier()`; nothing else changes.
+- [x] **Stop alerts via Home Assistant.** `HomeAssistantNotifier` in `app/stop_alerts.py`, used when `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` are set; each device picks its `notify.mobile_app_…` service in Settings → Stop alerts. Commute notifications go the same way. **To do on the server:** make a long-lived token in Home Assistant, set both, pick your phone, send a test.
 - [x] **"Leave now" alerts.** Done (Settings → Stop alerts → Commute, via ntfy). Set how long it takes to get to your station; get told when to leave, adjusted for live delays ("Leave by 7:04 for the 7:12, running 3 min late"). It can use the home/work profile and `/api/now`. Deliver via Home Assistant (`notify.mobile_app_…`) or ntfy.
 - [x] **Phone notification for schedule changes.** Done as "Line news" (ntfy). Home Assistant notification when a schedule-change alert or a cancellation affects your lines or your next train (alerts already carry `schedule_change` in `/api/alerts`).
-- [ ] **Alerts for your own stations.** Feature station-level alerts (elevator outages, entrance closures) for your home and work stations, and notify when one affects your train.
+- [x] **Alerts for your own stations.** Alerts naming your home or work station (elevator outages, entrance closures) are tagged Home/Work station, listed first in the bell, shown above that station's board ("At this station"), and sent once with Line news. Not done: an alert at the stop a 🔔 stop alert is set for (that train's stop rather than your home/work). Check with a real Metra elevator alert: it only works if Metra names the station (not just the line) in the alert.
 - [x] **Remote access with Tailscale.** Working. Don't port-forward the app: it has no login.
 
 ## 5. Ideas
@@ -62,14 +62,14 @@ Over the first days and weeks:
 - [x] **Show trains that skip your stop** on the board, crossed out with "Skips <station>", instead of leaving them out.
 - [ ] **Install as an Android app:** give the server an https address with Tailscale (`tailscale serve --bg --https=8443 8080`, MagicDNS + HTTPS certificates on; see README), then Chrome → Install app. Check the icon and launch colours in light mode.
 
-- [ ] Offline app shell (service worker): opens instantly even with no signal and shows the last board, marked as old.
+- [x] Offline app shell (service worker, `web/sw.js`): opens instantly even with no signal and shows the last board, marked **Offline** with the time it was saved. Needs the https address (browsers only allow service workers there). Check on your phone: open it once on https, turn on flight mode, open it again.
 
-- [ ] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door.
-- [ ] A small history page with charts (per-train on-time trend, worst days).
+- [x] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door. Also a clock, your lines' alerts, the screen kept on, and it follows the commute leg at the switch time. Check it on the real tablet.
+- [x] A small history page with charts (per-train on-time trend, worst days): ⚙ Settings → On-time history, and "On-time record for #…" in a train's sheet. Check it once a few days of history are in.
 - [ ] Store train positions in history too (currently predictions, cancellations and alerts only).
 - [x] Update GitHub Actions versions to clear the "Node.js 20 is deprecated" warning.
 - [x] Run the container as a non-root user (Unraid's 99:100): the entrypoint switches to `PUID:PGID`.
-- [ ] Shrink old history: full detail for 90 days, then daily summaries (about 1 GB/year → tens of MB).
+- [x] Shrink old history: full detail for 90 days (`HISTORY_DETAIL_DAYS`), then one summary row per train and day (about 1 GB/year → tens of MB). The first prune after updating sums up every day already recorded; check the log line "Pruned … rows (stop detail after 90 days …)" and the database size a day later.
 
 ## Done
 

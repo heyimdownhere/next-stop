@@ -1,139 +1,144 @@
-/* Next Stop service worker: opens with no signal and shows the last board, marked as old.
- *
- * - The page (index.html) comes from the network first, and from the cache only when
- *   the network fails. Its scripts and styles have versioned addresses (?v=<hash>), so
- *   a cached copy of one is never out of date: those come from the cache first.
- * - A few GET /api answers (the board, stations, lines, status, alerts) are kept, the
- *   last one of each, for when the network fails; such an answer carries the header
- *   X-SW-Cached-At (ms) so the page can say "Offline, last updated …".
- * - Only plain 200 answers from this server are kept: never a redirect (Cloudflare Access
- *   sends one when a sign-in runs out; it goes back to the page untouched), never
- *   anything else from another site, never a POST, never sign-in or account pages.
- * - The page registers sw.js?shell=<version>: a new version installs a new worker,
- *   which takes over at once and drops the old caches.
- */
+/* Next Stop service worker: the app opens with no signal, showing the last board.
+
+   - The page (/ and /?kiosk): from the network, or the saved copy if the
+     network is down or takes over NET_WAIT ms.
+   - Versioned files (file?v=<hash>, vendor/<lib>@<stamp>/...): saved the first
+     time and used from then on; an older version of the same file is dropped.
+   - Train data (GET /api/...): from the network, saved as it arrives (the
+     last MAX_API answers). With no network the saved answer is used, marked
+     with an "x-saved-at" header so the app can say it's old.
+   Everything else (map tiles, online map backgrounds, history exports,
+   settings changes) goes straight to the network as before.
+
+   Nothing leaves the phone: the saved copies live in this browser's storage. */
 "use strict";
 
-// Not "?v=": the server would mark that address as cacheable for a year.
-const VERSION = new URL(self.location.href).searchParams.get("shell") || "0";
-const SHELL = `next-stop-shell-${VERSION}`;
-const DATA = "next-stop-data-v1";
-// Answers worth having offline (exact paths). /api/settings is the commute (station ids),
-// needed to open on the same board; /api/me (the account) is never kept. Signing out
-// (/cdn-cgi/access/logout) drops them all.
-const DATA_PATHS = new Set([
-  "/api/status", "/api/settings", "/api/stations", "/api/lines", "/api/alerts",
-  "/api/departures", "/api/timetable", "/api/line", "/api/destinations",
-]);
-const DATA_MAX = 40;
-
-const scope = new URL(self.registration.scope);
-const PAGE = new URL("./", scope).href;
-const keepable = (res) => !!res && res.status === 200 && res.type === "basic" && !res.redirected;
-const never = (url) => url.pathname.startsWith("/cdn-cgi/") || url.pathname.startsWith("/auth");
+const SHELL = "nextstop-shell-v1";
+const DATA = "nextstop-data-v1";
+const NET_WAIT = 3000;   // ms before a slow network loses to the saved copy
+const MAX_API = 40;
+// Answers not worth keeping offline: large exports, history, per-device alert
+// state (needs a header), finding your train (needs your location now).
+const SKIP_API = /^\/api\/(?:.*\/)?(?:history|export|stop-alerts|find|docs)|^\/api\/map$/;
+const ICONS = ["/favicon.svg", "/manifest.webmanifest", "/icon-192.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
-    // The page, and the files it links (not the map library: big, and loaded only when needed).
-    const res = await fetch(PAGE, { cache: "no-store", redirect: "manual" });
-    if (keepable(res)) {
-      const html = await res.clone().text();
-      await cache.put(PAGE, res);
-      const urls = new Set();
-      for (const m of html.matchAll(/(?:src|href)="([^"#]+)"/g)) {
-        const u = new URL(m[1], PAGE);
-        if (u.origin === scope.origin && !u.pathname.includes("/vendor/") && !never(u)
-            && /\.(?:js|css|png|svg|webmanifest)$/.test(u.pathname)) urls.add(u.href);
-      }
-      await Promise.all([...urls].map(async (u) => {
-        try {
-          const r = await fetch(u, { redirect: "manual" });
-          if (keepable(r)) await cache.put(u, r);
-        } catch (e) { /* the page fetches it itself later */ }
-      }));
-    }
+    // The page and its icons; its scripts are saved as the page asks for them
+    // (and the page sends the list of what it already loaded, see "message").
+    await cache.addAll(["/", ...ICONS]).catch(() => {});
     await self.skipWaiting();
   })());
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    for (const name of await caches.keys()) {
-      if (name.startsWith("next-stop-shell-") && name !== SHELL) await caches.delete(name);
-    }
+    const keep = new Set([SHELL, DATA]);
+    for (const name of await caches.keys()) if (!keep.has(name)) await caches.delete(name);
     await self.clients.claim();
   })());
 });
 
+// "vendor/maplibre@abc123/x.mjs" and "app.js?v=abc" -> what stays the same between versions.
+function unversioned(url) {
+  const u = new URL(url);
+  u.pathname = u.pathname.replace(/^\/vendor\/([A-Za-z0-9_-]+)@[0-9a-f]+\//, "/vendor/$1/");
+  u.searchParams.delete("v");
+  return u.pathname + u.search;
+}
+const isVersioned = (u) => u.searchParams.has("v") || /^\/vendor\/[A-Za-z0-9_-]+@[0-9a-f]+\//.test(u.pathname);
+
+async function saveVersioned(request, response) {
+  const cache = await caches.open(SHELL);
+  const base = unversioned(request.url);
+  for (const old of await cache.keys()) {
+    if (old.url !== request.url && isVersioned(new URL(old.url)) && unversioned(old.url) === base) await cache.delete(old);
+  }
+  await cache.put(request, response);
+}
+
+async function versionedFile(request) {
+  const hit = await caches.match(request, { cacheName: SHELL });
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.ok) await saveVersioned(request, response.clone());
+  return response;
+}
+
+// The network, but no longer than NET_WAIT when there's a saved copy to fall back on.
+function networkFirst(request, saved, onFresh) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const fallback = async (err) => {
+      if (done) return;
+      const copy = await saved();
+      if (copy) { done = true; resolve(copy); } else if (err) { done = true; reject(err); }
+    };
+    const timer = setTimeout(() => fallback(null), NET_WAIT);
+    fetch(request).then((response) => {
+      clearTimeout(timer);
+      if (response.ok) onFresh(response.clone());
+      if (!done) { done = true; resolve(response); }
+    }, (err) => { clearTimeout(timer); fallback(err); });
+  });
+}
+
+async function page(request) {
+  const cache = await caches.open(SHELL);
+  return networkFirst(request, () => cache.match("/"),
+    (response) => cache.put("/", response).catch(() => {}));
+}
+
+async function apiData(request) {
+  const cache = await caches.open(DATA);
+  const saved = async () => {
+    const copy = await cache.match(request);
+    if (!copy) return null;
+    const headers = new Headers(copy.headers);
+    headers.set("x-saved-at", copy.headers.get("x-saved-at-store") || "");
+    return new Response(copy.body, { status: copy.status, statusText: copy.statusText, headers });
+  };
+  return networkFirst(request, saved, async (response) => {
+    const headers = new Headers(response.headers);
+    headers.set("x-saved-at-store", String(Date.now()));
+    const body = await response.blob();
+    await cache.delete(request);  // re-added last, so the oldest come first in keys()
+    await cache.put(request, new Response(body, { status: response.status, statusText: response.statusText, headers }));
+    const keys = await cache.keys();
+    for (const old of keys.slice(0, Math.max(0, keys.length - MAX_API))) await cache.delete(old);
+  });
+}
+
 self.addEventListener("fetch", (event) => {
-  const req = event.request;
-  if (req.method !== "GET") return;
-  const url = new URL(req.url);
-  if (url.origin !== scope.origin || never(url)) {
-    // Signing out: forget the kept answers too.
-    if (url.origin === scope.origin && url.pathname === "/cdn-cgi/access/logout") caches.delete(DATA);
-    return;
-  }
-  if (req.mode === "navigate") {
-    if (url.pathname === new URL(PAGE).pathname || url.pathname === "/index.html") event.respondWith(page(req));
-    return;
-  }
-  if (DATA_PATHS.has(url.pathname)) { event.respondWith(data(req)); return; }
-  if (url.searchParams.has("v") || /\/vendor\/[^/]+@[0-9a-f]+\//.test(url.pathname)
-      || /\.(?:png|svg|webmanifest)$/.test(url.pathname)) {
-    event.respondWith(asset(req));
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
+    if (request.mode === "navigate" && url.pathname !== "/" && url.pathname !== "/index.html") return;  // /api/docs etc.
+    event.respondWith(page(request));
+  } else if (url.pathname.startsWith("/api/")) {
+    if (!SKIP_API.test(url.pathname)) event.respondWith(apiData(request));
+  } else if (isVersioned(url)) {
+    event.respondWith(versionedFile(request));
+  } else if (ICONS.includes(url.pathname)) {
+    event.respondWith(fetch(request).catch(() => caches.match(request, { cacheName: SHELL })));
   }
 });
 
-// The page: network first (a redirect, e.g. to sign in, goes through as it is).
-async function page(req) {
-  try {
-    const res = await fetch(req);
-    if (keepable(res)) {
-      const copy = res.clone();
-      caches.open(SHELL).then((c) => c.put(PAGE, copy));
-    }
-    return res;
-  } catch (e) {
-    const hit = await caches.match(PAGE);
-    if (hit) return hit;
-    throw e;
-  }
-}
-
-// Versioned files: cache first. Icons and the manifest: cache, refreshed in the background.
-async function asset(req) {
-  const hit = await caches.match(req);
-  const fresh = fetch(req).then(async (res) => {
-    if (keepable(res)) await (await caches.open(SHELL)).put(req, res.clone());
-    return res;
-  });
-  if (hit) { fresh.catch(() => {}); return hit; }
-  return fresh;
-}
-
-// Data: network first; the last good answer when the network fails.
-async function data(req) {
-  let res;
-  try {
-    res = await fetch(new Request(req, { redirect: "manual" }));
-  } catch (e) {
-    const cache = await caches.open(DATA);
-    const hit = await cache.match(req);
-    if (!hit) throw e;
-    return hit;
-  }
-  if (keepable(res)) {
-    const copy = res.clone();
-    (async () => {
-      const cache = await caches.open(DATA);
-      const headers = new Headers(copy.headers);
-      headers.set("X-SW-Cached-At", String(Date.now()));
-      await cache.put(req, new Response(await copy.blob(), { status: 200, headers }));
-      const keys = await cache.keys();
-      for (const k of keys.slice(0, Math.max(0, keys.length - DATA_MAX))) await cache.delete(k);
-    })();
-  }
-  return res;
-}
+// The page sends the files it loaded before this worker was in charge (the
+// first visit), so they're saved for the next offline start too.
+self.addEventListener("message", (event) => {
+  const urls = event.data && event.data.type === "save" && Array.isArray(event.data.urls) ? event.data.urls : [];
+  event.waitUntil(Promise.all(urls.slice(0, 50).map(async (raw) => {
+    let url;
+    try { url = new URL(raw, self.location.origin); } catch (e) { return; }
+    if (url.origin !== self.location.origin || !isVersioned(url)) return;
+    if (await caches.match(url.href, { cacheName: SHELL })) return;
+    try {
+      const response = await fetch(url.href);
+      if (response.ok) await saveVersioned(new Request(url.href), response);
+    } catch (e) { /* offline again; next time */ }
+  })));
+});

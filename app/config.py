@@ -131,6 +131,8 @@ class Settings:
     port: int
     static_full_refresh_days: int = 7
     history_days: int = 365
+    # Per-stop detail is kept this long; after that only a summary per train and day.
+    history_detail_days: int = 90
     host: str = "0.0.0.0"
     home_station: str | None = None
     home_destination: str | None = None
@@ -162,6 +164,10 @@ class Settings:
     stop_alerts: bool = True
     ntfy_url: str = "https://ntfy.sh"
     ntfy_token: str | None = None
+    # Or through Home Assistant's notify services (the companion app), when both
+    # are set. Each device then picks its own notify.mobile_app_... service.
+    home_assistant_url: str | None = None
+    home_assistant_token: str | None = None
     # Accounts through Cloudflare Access (see README "Sign-in with Cloudflare
     # Access"). Requests for ACCESS_HOSTS must carry Access's signed token; each
     # email gets its own settings and alerts. Requests by any other name (the
@@ -198,6 +204,7 @@ class Settings:
             f"  STATIC_CHECK_INTERVAL {self.static_check_interval}s",
             "  STATIC_FULL_REFRESH   " + (f"every {self.static_full_refresh_days} days" if self.static_full_refresh_days else "off"),
             f"  HISTORY_DAYS          {self.history_days}" + (" (history off)" if self.history_days == 0 else ""),
+            f"  HISTORY_DETAIL_DAYS   {self.history_detail_days} (then one summary per train and day)",
             f"  HOME_STATION          {self.home_station or '(not set)'}",
             f"  HOME_DESTINATION      {self.home_destination or '(not set)'}",
             f"  WORK_STATION          {self.work_station or '(not set)'}",
@@ -213,6 +220,8 @@ class Settings:
             f"  STOP_ALERTS           {'on' if self.stop_alerts else 'off'}",
             f"  NTFY_URL              {self.ntfy_url}",
             f"  NTFY_TOKEN            {mask(self.ntfy_token, 'not set')}",
+            f"  HOME_ASSISTANT_URL    {self.home_assistant_url or '(not set: stop alerts go through ntfy)'}",
+            f"  HOME_ASSISTANT_TOKEN  {mask(self.home_assistant_token, 'not set')}",
             f"  ACCESS_HOSTS          {', '.join(self.access_hosts) or '(not set: no accounts, one shared profile)'}",
             f"  ACCESS_TEAM           {self.access_team or '(not set)'}",
             f"  ACCESS_AUD            {mask(self.access_aud, 'not set')}",
@@ -253,6 +262,14 @@ def load_settings() -> Settings:
     if not ntfy_url.lower().startswith(("http://", "https://")):
         warnings.append(f"NTFY_URL={ntfy_url!r} should start with https://; using https://ntfy.sh")
         ntfy_url = "https://ntfy.sh"
+    ha_url = (_str_env("HOME_ASSISTANT_URL") or "").rstrip("/") or None
+    if ha_url and not ha_url.lower().startswith(("http://", "https://")):
+        warnings.append(f"HOME_ASSISTANT_URL={ha_url!r} should start with http:// or https://; not using Home Assistant")
+        ha_url = None
+    ha_token = read_secret("HOME_ASSISTANT_TOKEN", warnings, "stop alerts go through ntfy") if ha_url else None
+    if ha_url and not ha_token:
+        warnings.append("HOME_ASSISTANT_URL is set but HOME_ASSISTANT_TOKEN isn't (a long-lived access token from "
+                        "your Home Assistant profile); stop alerts go through ntfy")
     access_hosts = tuple(h.strip().lower() for h in (_str_env("ACCESS_HOSTS") or "").split(",") if h.strip())
     access_team = (_str_env("ACCESS_TEAM") or "").strip().lower().removeprefix("https://").rstrip("/") or None
     access_aud = (_str_env("ACCESS_AUD") or "").strip() or None
@@ -283,6 +300,8 @@ def load_settings() -> Settings:
         host=_text_env("HOST", "0.0.0.0"),
         # Days of realtime history to keep in /config/history.db (0 disables).
         history_days=_int_env("HISTORY_DAYS", 365, 0, 3650, warnings),
+        # Per-stop detail for this many days (the board's on-time lines use 30), then daily summaries.
+        history_detail_days=_int_env("HISTORY_DETAIL_DAYS", 90, 31, 3650, warnings),
         home_station=_str_env("HOME_STATION"),
         home_destination=_str_env("HOME_DESTINATION"),
         work_station=_str_env("WORK_STATION"),
@@ -309,6 +328,8 @@ def load_settings() -> Settings:
         stop_alerts=_bool_env("STOP_ALERTS", True, warnings),
         ntfy_url=ntfy_url,
         ntfy_token=read_secret("NTFY_TOKEN", warnings, "sending to ntfy without a token"),
+        home_assistant_url=ha_url,
+        home_assistant_token=ha_token,
         access_team=access_team,
         access_aud=access_aud,
         access_hosts=access_hosts,

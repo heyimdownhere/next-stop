@@ -10,7 +10,7 @@ import httpx2 as httpx
 import pytest
 
 from app.config import Settings
-from app.stop_alerts import TOPIC_PREFIX, NtfyNotifier, StopAlerts, make_notifier
+from app.stop_alerts import TOPIC_PREFIX, HomeAssistantNotifier, NtfyNotifier, StopAlerts, ha_service_name, make_notifier
 from tests.test_tracker import TZ, _app_with_fixture, tracker  # noqa: F401  (fixture)
 
 PHONE = "fp-" + "a" * 42
@@ -498,3 +498,108 @@ def test_cta_alert_is_dropped_once_the_run_is_gone(tracker, tmp_path):  # noqa: 
         assert a.watches
         run(a.check(at(8, 2 + i)))
     assert a.watches == {} and a.notifier.sent == []
+
+
+# ---- Home Assistant ------------------------------------------------------------------------
+def _ha(handler):
+    return HomeAssistantNotifier("http://ha.local:8123/", "ha-token",
+                                 client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+def test_home_assistant_calls_the_devices_notify_service():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, str(request.url), request.headers.get("authorization"),
+                     json.loads(request.content) if request.content else None))
+        return httpx.Response(200, json=[])
+
+    n = _ha(handler)
+    run(n.send("notify.mobile_app_pixel", "Next stop: Central", "Hi", tags=("train",)))
+    method, url, auth, body = seen[0]
+    assert (method, url, auth) == ("POST", "http://ha.local:8123/api/services/notify/mobile_app_pixel", "Bearer ha-token")
+    assert body == {"title": "Next stop: Central", "message": "Hi",
+                    "data": {"channel": "Next Stop", "priority": "high", "ttl": 0, "importance": "high"}}
+    run(n.send("mobile_app_pixel", "Alert set", "x", urgent=False))
+    assert seen[1][3]["data"] == {"channel": "Next Stop"}
+    # No service picked, or one that isn't a name: nothing is sent, and it says why.
+    for bad in ("", "../config", "notify.Bad Name"):
+        with pytest.raises(RuntimeError, match="notify service"):
+            run(n.send(bad, "t", "m"))
+    assert len(seen) == 2
+
+
+def test_home_assistant_refusing_the_token_says_so():
+    with pytest.raises(RuntimeError, match="HOME_ASSISTANT_TOKEN"):
+        run(_ha(lambda r: httpx.Response(401)).send("mobile_app_pixel", "t", "m"))
+
+
+def test_home_assistant_service_list_puts_phones_first():
+    services = [{"domain": "light", "services": {"turn_on": {}}},
+                {"domain": "notify", "services": {"send_message": {}, "persistent_notification": {},
+                                                  "family_tv": {}, "mobile_app_tablet": {}, "mobile_app_pixel": {}}}]
+    assert run(_ha(lambda r: httpx.Response(200, json=services)).services()) == [
+        "mobile_app_pixel", "mobile_app_tablet", "family_tv"]
+    assert ha_service_name(" Notify.Mobile_App_X ") == "mobile_app_x" and ha_service_name("a/b") is None
+
+
+def test_home_assistant_is_used_when_its_address_and_token_are_set(tmp_path):
+    base = dict(api_token=None, config_dir=tmp_path, static_url="", published_url="", realtime_base="",
+                realtime_interval=30, static_check_interval=300, port=8080)
+    n = make_notifier(Settings(**base, home_assistant_url="http://ha:8123", home_assistant_token="t"))
+    assert n.channel == "homeassistant" and n.describe() == "Home Assistant (ha:8123)"
+    assert make_notifier(Settings(**base, home_assistant_url="http://ha:8123")).channel == "ntfy"  # no token
+    assert make_notifier(Settings(**base, stop_alerts=False, home_assistant_url="http://ha:8123",
+                                  home_assistant_token="t")) is None
+
+
+def test_home_assistant_settings_from_the_environment(monkeypatch, tmp_path):
+    from app.config import load_settings
+    monkeypatch.setenv("HOME_ASSISTANT_URL", "http://ha.local:8123/")
+    secret = tmp_path / "ha"
+    secret.write_text("long-lived-token\n")
+    monkeypatch.setenv("HOME_ASSISTANT_TOKEN_FILE", str(secret))
+    s = load_settings()
+    assert (s.home_assistant_url, s.home_assistant_token) == ("http://ha.local:8123", "long-lived-token")
+    assert "long-lived-token" not in s.summary()
+    monkeypatch.delenv("HOME_ASSISTANT_TOKEN_FILE")
+    assert any("HOME_ASSISTANT_TOKEN" in w for w in load_settings().warnings)
+    monkeypatch.setenv("HOME_ASSISTANT_URL", "ha.local")
+    assert load_settings().home_assistant_url is None
+
+
+def test_with_home_assistant_each_device_picks_its_service(tracker, tmp_path, monkeypatch):  # noqa: F811
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="true")
+    sa = main.app.state.stop_alerts
+    sent = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"domain": "notify", "services": {"mobile_app_pixel": {}}}])
+        sent.append((str(request.url).rsplit("/", 1)[-1], json.loads(request.content)["title"]))
+        return httpx.Response(200, json=[])
+
+    sa.notifier = _ha(handler)
+    monkeypatch.setattr("app.stop_alerts.time.time", lambda: at(7, 50))
+    phone = {"X-Device-Id": PHONE}
+    r = c.get("/api/stop-alerts", headers=phone).json()
+    assert r["channel"] == "homeassistant" and r["ha_service"] is None
+    assert c.get("/api/stop-alerts/notify-services", headers=phone).json() == {
+        "services": ["mobile_app_pixel"], "ha_service": None}
+    # Before a service is picked, the test can't go anywhere and says so.
+    r = c.post("/api/stop-alerts/test", headers=phone)
+    assert r.status_code == 502 and "notify service" in r.json()["detail"]
+    assert c.put("/api/stop-alerts/notify-service", json={"service": "bad name"}, headers=phone).status_code == 400
+    r = c.put("/api/stop-alerts/notify-service", json={"service": "notify.mobile_app_pixel"}, headers=phone)
+    assert r.json()["ha_service"] == "mobile_app_pixel"
+    assert c.post("/api/stop-alerts/test", headers=phone).status_code == 200
+    r = c.post("/api/stop-alerts", json={"trip_id": "t-0800", "stop_index": 2}, headers=phone).json()
+    assert r["confirmation"] == "sent"
+    assert sent == [("mobile_app_pixel", "Next Stop test"), ("mobile_app_pixel", "Alert set: Central")]
+    # Remembered across restarts.
+    assert StopAlerts(tracker, sa.devices_path.parent, None).devices[PHONE].ha_service == "mobile_app_pixel"
+
+
+def test_the_service_list_is_only_for_home_assistant(tracker, tmp_path, monkeypatch):  # noqa: F811
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch, STOP_ALERTS="true")
+    assert c.get("/api/stop-alerts/notify-services", headers={"X-Device-Id": PHONE}).status_code == 409

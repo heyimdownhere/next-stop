@@ -106,3 +106,27 @@ def test_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     assert c.put("/api/stop-alerts/commute", json={"walk_work": 0}, headers=phone).status_code == 422
     r = c.put("/api/stop-alerts/commute", json={"leave_morning": ""}, headers=phone).json()
     assert r["commute"]["leave_morning"] is None and r["commute"]["walk_home"] == 12
+
+
+def _stop_alert(aid, header, stop_id):
+    e = pb.FeedEntity(id=aid)
+    e.alert.header_text.translation.add(text=header, language="en")
+    e.alert.effect = pb.Alert.ACCESSIBILITY_ISSUE
+    e.alert.informed_entity.add().stop_id = stop_id
+    return e
+
+
+def test_alerts_at_your_own_stations(tracker, tmp_path):  # noqa: F811
+    """An alert naming your home or work station (an elevator, an entrance) is
+    line news for you, whatever line it's filed under; one at another station isn't."""
+    _apply(tracker, [], [_stop_alert("e1", "Alpha elevator out of service", "A"),
+                         _stop_alert("e2", "Bravo entrance closed", "B")])
+    assert [a["station_ids"] for a in tracker.alerts()] == [["A"], ["B"]]
+    a, dev, c = _setup(tracker, tmp_path, line_news=True)
+    run(c.check(at(7, 50)))
+    titles = a.notifier.titles()
+    assert "Alpha elevator out of service" in titles     # already says where: not "At Alpha: Alpha ..."
+    assert not any("Bravo" in t for t in titles)          # not your station
+    n = len(a.notifier.sent)
+    run(c.check(at(7, 55)))
+    assert len(a.notifier.sent) == n                      # once

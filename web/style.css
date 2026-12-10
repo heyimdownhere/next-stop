@@ -444,6 +444,7 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
 
 /* ---- schedule changes ---- */
 .badge.schedchg { color: #945700; }  /* 4.8:1 on the amber strip (#b26a00 was 3.5) */
+.badge.stn { color: var(--accent); }
 [data-theme="dark"] .badge.schedchg { color: #ffb84d; }
 .badge.extra { color: var(--accent); }
 .reason.schedchg { color: #945700; }
@@ -452,6 +453,11 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
   width: 100%; display: flex; align-items: center; gap: 0; text-align: left; touch-action: pan-y; user-select: none;
   margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; font: inherit; font-size: 13px; color: var(--text);
   border: 1px solid color-mix(in srgb, #e8930c 55%, var(--border)); background: color-mix(in srgb, #e8930c 10%, var(--panel-2));
+}
+/* No connection: the board is the copy saved on this phone. */
+.offline-note {
+  margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px;
+  color: var(--warn-text); background: var(--warn-bg); border: 1px solid var(--warn-border);
 }
 .board-notice .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-notice .badge { flex: none; }
@@ -1095,6 +1101,8 @@ body.sys-cta .lt-full { display: none; }
 .sa-topic { display: flex; gap: 8px; }
 .sa-topic input { flex: 1; min-width: 0; font: inherit; font-family: ui-monospace, monospace; font-size: 13px; padding: 8px 10px;
   border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); }
+.sa-topic select { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 8px 10px;
+  border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); color-scheme: dark light; }
 a.secondary-btn { display: inline-block; text-decoration: none; }
 .sa-sub .hint { font-size: 12px; color: var(--muted); margin: 0; }
 .sa-sub a:not(.secondary-btn) { color: var(--accent); font-size: 13px; margin-left: 6px; }
@@ -1155,7 +1163,65 @@ body.sys-cta .find-chip, body.sys-cta .find-out { display: none; }
 .find-chip { padding-left: 8px; padding-right: 8px; }
 .find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .board-actions .home-btn { min-height: 25px; }  /* icon-only chips as tall as the others */
-#board-updated.offline { color: var(--minor); font-weight: 600; }
 /* Nothing may widen the page sideways (on a 320 px phone the invisible tap areas at the
    right edge, and the top bar itself, reached a few px past the screen). */
 html, body { overflow-x: clip; }
+/* ---- wall display (/?kiosk): the commute board only, in large type, for a tablet by the door ---- */
+.kiosk-clock { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+html.kiosk .tabs, html.kiosk .find, html.kiosk .picker, html.kiosk .tt-head, html.kiosk .map-wrap,
+html.kiosk #bell-btn, html.kiosk #view-btn, html.kiosk #theme-toggle, html.kiosk .sys-switch,
+html.kiosk .board-actions button, html.kiosk .board-swap, html.kiosk .setup-card, html.kiosk .lt-view-toggle { display: none !important; }
+html.kiosk body { user-select: none; }
+html.kiosk .layout { grid-template-columns: minmax(0, 1fr); }
+html.kiosk .panel { border-right: 0; width: 100%; max-width: none; margin: 0 auto; }
+html.kiosk body, html.kiosk .layout { background: var(--panel); }
+/* Bigger the bigger the screen, but five trains still fit on it. */
+@media (min-width: 600px) { html.kiosk .board { zoom: 1.35; } html.kiosk .topbar { zoom: 1.2; } }
+@media (min-width: 900px) and (min-height: 700px) { html.kiosk .board { zoom: 1.6; } html.kiosk .topbar { zoom: 1.3; } }
+@media (min-width: 1200px) and (min-height: 1000px) { html.kiosk .board { zoom: 2; } }
+@media (min-width: 1800px) and (min-height: 1200px) { html.kiosk .board { zoom: 2.5; } }
+html.kiosk .dep, html.kiosk .dep[data-trip] { cursor: default; }
+
+/* ---- on-time history page (history.js) ---- */
+body.history-open .layout, body.history-open .topbar, body.history-open #alerts, body.history-open #bell-panel,
+body.history-open #settings-page { display: none !important; }
+:root { --chart-bar: #4a97f5; }
+[data-theme="light"] { --chart-bar: #0b6bd3; }
+.hist-bar { display: flex; flex-wrap: wrap; gap: 10px; }
+.hist-bar .seg { flex: 1 1 220px; }
+.hist-sub { margin: 0; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hist-body { display: flex; flex-direction: column; gap: 14px; }
+.hist-body[aria-busy="true"] { opacity: .55; transition: opacity .2s; }
+.hist-empty { margin: 0; padding: 18px 16px; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); }
+.hist-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; }
+.hist-tiles.four { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.hist-tile b { white-space: nowrap; }
+@media (max-width: 430px) { .hist-tile b { font-size: 22px; } }
+.hist-tile { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.hist-tile-k { font-size: 13px; color: var(--muted); }
+.hist-tile b { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.hist-tile-n { font-size: 12px; color: var(--muted); }
+.hist-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.hist-card h3 { margin: 0; font-size: 15px; }
+.hist-card .hint { margin: 0; font-size: 12px; color: var(--muted); }
+.hist-chart { position: relative; width: 100%; }
+.hist-chart svg { display: block; overflow: visible; }
+.hc-grid, .hc-axis { stroke: var(--border); stroke-width: 1; }
+.hc-threshold { stroke: var(--muted); stroke-width: 1; }
+.hc-bar { fill: var(--chart-bar); }
+.hc-hit { fill: transparent; cursor: default; outline: none; }
+.hc-hit.on { fill: color-mix(in srgb, var(--text) 7%, transparent); }
+.hc-tick, .hc-day { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hc-th { font-weight: 700; }
+.hc-x { fill: var(--muted); font-size: 13px; font-weight: 700; }
+.hc-tip { position: absolute; top: 0; pointer-events: none; z-index: 2; white-space: nowrap;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 12px; line-height: 1.35; box-shadow: var(--shadow); }
+.hist-worst { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.hist-worst li { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 14px; }
+.hist-worst li:first-child { border-top: 0; }
+.hist-worst li .muted { grid-column: 1 / -1; font-size: 12px; }
+.hist-table summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 14px; }
+.hist-table table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hist-table th, .hist-table td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.hist-table th { color: var(--muted); font-weight: 600; }
+.ts-hist { margin-top: 8px; }

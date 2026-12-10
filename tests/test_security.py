@@ -228,3 +228,35 @@ def test_the_app_wires_in_the_limit(tmp_path):
     assert c.get("/app.js").status_code == 200
     off = TestClient(_app(tmp_path, allowed_hosts=("*",), client_requests_per_minute=0))
     assert {off.get("/api/systems").status_code for _ in range(50)} == {200}
+
+
+def test_the_service_worker_is_rechecked_on_every_open_and_may_only_fetch_from_here(tmp_path):
+    """sw.js (the offline start) must never be cached for long, or a fix to it
+    would take a year to reach phones; and it runs under the scripts' policy."""
+    c = TestClient(_app(tmp_path, allowed_hosts=("*",)))
+    r = c.get("/sw.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    from app.web import SCRIPT_CSP, WEB_DIR
+    assert r.headers["content-security-policy"] == SCRIPT_CSP
+    sw = (WEB_DIR / "sw.js").read_text()
+    # It recognises the two versioned forms IndexPage writes into the page.
+    assert 'searchParams.has("v")' in sw and r"@[0-9a-f]+\/" in sw
+    # The page shows when a saved (offline) board was saved.
+    assert 'id="offline-note"' in (WEB_DIR / "index.html").read_text()
+    assert 'register("/sw.js")' in (WEB_DIR / "app.js").read_text()
+
+
+def test_the_wall_display_address_serves_the_app_with_its_first_paint_script_allowed(tmp_path):
+    """/?kiosk is the same page; the small script that switches it to large type
+    before the first paint must be allowed by the page's policy (by its hash)."""
+    import base64
+    import hashlib
+    import re
+    c = TestClient(_app(tmp_path, allowed_hosts=("*",)))
+    r = c.get("/?kiosk")
+    assert r.status_code == 200
+    script = re.search(r"<script>(.*?)</script>", r.text, re.DOTALL).group(1)
+    assert "kiosk" in script
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert f"'sha256-{digest}'" in r.headers["content-security-policy"]
+    assert 'id="kiosk-clock"' in r.text

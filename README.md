@@ -135,13 +135,14 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 - **Just this stop**: **Change** on an alert line of a train's sheet sets which alerts, how many stops or minutes, and delay updates for that alert only. **Use my usual settings** undoes it.
 - **CTA 'L'**: the 🔔 works on a running CTA train's sheet too, with the same alerts. The server follows the run through Train Tracker every 30 seconds. "Arrived" comes when Train Tracker shows the train approaching your station. A CTA delay update means the train is now due at your stop 5+ min later (or sooner) than when you set the alert, since CTA gives no timetable delay. A train that isn't running yet (from the timetable) can't have an alert.
 - Setup: each device gets its **own** ntfy topic automatically, a long random name nobody can guess. On a phone, open ⚙ Settings → Stop alerts, tap **Subscribe in the ntfy app** (or copy the topic into it), then **Send a test alert**. The app tells devices apart by a fingerprint of the device (hardware, screen, browser, language, time zone), worked out once and kept in its browser storage. Clearing the site's data usually gives the same fingerprint, so the device keeps its topic. Two identical phones set up the same way (same model, browser, language and settings) can come out the same; they would then count as one device and share its topic and alerts. A different browser on the same phone counts as another device. **New topic** in the same card replaces a topic you shared by mistake.
+- **Through Home Assistant instead**: set `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` (a long-lived access token) and every alert goes through Home Assistant's notify service for each phone, so the companion app shows it and no ntfy app is needed. In ⚙ Settings → Stop alerts each device picks its own service from Home Assistant's list (phones show as `mobile_app_…`), then **Send a test alert**. On Android, alerts about your stop are sent as high priority so they arrive while the phone is dozing, on a "Next Stop" notification channel you can tune in Android's settings.
 
 ### Commute notifications
 
-In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy topic. They use the home and work stations and workdays from Settings → Home and work.
+In ⚙ Settings → Stop alerts → Commute, per device, sent the same way as stop alerts (ntfy, or Home Assistant). They use the home and work stations and workdays from Settings → Home and work.
 
 - **Leave now**: set the earliest train you aim for from home in the morning (and from work in the evening) and how many minutes the walk to the station takes. On workdays, "Leave by 7:04 for the 7:12" comes 5 minutes before you need to go. The time follows the train's live departure, so a late train means a later "leave by" ("running 5 min late: it leaves about 7:17"). If that train is cancelled, you're told about the next one, and that the first is cancelled. Clear the time to turn it off.
-- **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
+- **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), alerts at your home or work station (elevators, entrances), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
 
 ### Map
 
@@ -167,8 +168,17 @@ In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy t
 
 - Shown behind a **🔔 bell** with a badge for new ones (red if they're on your lines), as a **banner** across the top, or **off**. Choose **all lines** or **my lines** (lines through your home, work and selected stations).
 - Alerts that mean trains won't match the timetable (extra service, line closures, trains running express) are tagged **Schedule change**, listed first, and shown above the board for your line.
+- **Your own stations**: an alert naming your home or work station (an elevator out, an entrance closed, a platform change) counts as yours whatever line it's filed under. It's tagged **Home station** / **Work station**, listed first, and shown above that station's board as **At this station**. With **Line news** on, it also comes to your phone once.
 - Trains that stop updating for 3+ minutes, or still carry a trip that has ended, are hidden from the map.
 - The status pill checks the age of Metra's data itself ("Live · 4 min old" when Metra falls behind) and falls back to the schedule if the feed fails.
+
+### On-time history (Metra)
+
+⚙ Settings → **On-time history** shows how often trains ran on time, day by day: a column per day (hover or tap one for the numbers), the period's totals, and the worst days. **My lines** (the lines serving both your home and work stations) or **All lines**, over 30 days, 90 days or a year. A train counts as on time if it reached the last stop Metra reported under 6 minutes late (Metra's own measure). In a train's sheet, **On-time record for #1234** shows that one train: minutes late at its last stop each day, with cancelled days marked. Every chart has a **Show as a table** view. Needs `METRA_API_TOKEN` (history is recorded from Metra's live data) and fills in as days go by.
+
+### Wall display
+
+Open `/?kiosk` (e.g. `http://<server>:8080/?kiosk`) on a tablet by the door: only the board for the commute leg of the moment (home → work in the morning, work → home after the switch time, flipping over by itself), in large type, with a clock, your lines' alerts across the top, and no map, boxes or buttons. It keeps the screen on while it's showing (where the browser allows it, usually on https) and uses the device's own trains-on-the-board count and theme. Set the commute from the normal app first.
 
 ### Your commute and settings (⚙)
 
@@ -180,8 +190,9 @@ In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy t
 ### Under the hood
 
 - **Works anywhere.** Phones, tablets and desktops, in dark and light mode, and installable to your home screen.
+- **Opens with no signal.** On the https address (below) the app keeps itself and the last trains it showed on the phone. With no connection it opens straight away on that saved board, marked **Offline** with the time it was saved; trains that have left are dropped. It waits at most 3 s for a slow network before showing the saved copy, then updates when the network answers. Nothing is sent anywhere: the copy stays in the browser.
 - **Schedule-only mode.** Without `METRA_API_TOKEN`, everything runs from the published schedule and train positions are estimated along the tracks. Add the key and the app switches to live data.
-- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, kept for `HISTORY_DAYS` (default 365), with on-time stats and CSV export.
+- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, with on-time stats and CSV export. The per-stop detail is kept for `HISTORY_DETAIL_DAYS` (default 90); each day is also summed up as one row per train (how late it reached the end of the line, the most it was late, cancelled or not), and those summaries and the alerts are kept for `HISTORY_DAYS` (default 365). That keeps a year of history to tens of MB instead of about 1 GB.
 - **Home Assistant.** `/api/now` gives the right trip for the time of day, ready for a weekday-morning phone notification ([below](#home-assistant-morning-train-notification)).
 - **Self-hosted map.** Map tiles, fonts and icons come from your server ([The map](#the-map)).
 
@@ -218,7 +229,7 @@ GitHub builds and publishes a ready-to-run image (`ghcr.io/heyimdownhere/next-st
 
 **Using it away from home:** put the server on a private network such as Tailscale or WireGuard. Don't port-forward the app to the internet: it has no login.
 
-**An https address with Tailscale** (needed for Find my train, and for installing the app on a phone): in the Tailscale admin console's DNS page turn on MagicDNS and **HTTPS Certificates** (this publishes the machine's name in public certificate logs). Then, where Tailscale runs on the server:
+**An https address with Tailscale** (needed for Find my train, for opening with no signal, and for installing the app on a phone): in the Tailscale admin console's DNS page turn on MagicDNS and **HTTPS Certificates** (this publishes the machine's name in public certificate logs). Then, where Tailscale runs on the server:
 
 ```sh
 tailscale serve --bg --https=8443 8080     # 8080 = the app's port on the server
@@ -288,7 +299,7 @@ While the map is still downloading, or if the download failed, the map options f
 
 ## Phone data use
 
-- Responses are gzip-compressed. Scripts are cached by the phone and only downloaded again after an update (the map library is about 276 KB once).
+- Responses are gzip-compressed. Scripts are cached by the phone and only downloaded again after an update (the map library is about 276 KB once). On the https address they're also kept for offline starts, along with the last 40 train answers (a few hundred KB).
 - The train list is about 3 KB every 30 s. The app stops refreshing when it's in the background or the phone is locked.
 - The **Timetable** tab doesn't load the map or train positions at all.
 - Map tiles are cached and only cover what's on screen. 3D buildings add the most; turn them off in the map settings if data matters.
@@ -313,6 +324,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `WORK_DAYS` | `mon-fri` | Commute days, e.g. `mon-fri`, `mon,tue,thu`. Other days open on the home board. |
 | `TZ` | `America/Chicago` | Container time zone (logs). The app always uses Metra's Chicago time. |
 | `HISTORY_DAYS` | `365` | Days of Metra delay history to keep (0–3650). `0` disables history. |
+| `HISTORY_DETAIL_DAYS` | `90` | Days of per-stop detail to keep (31–3650); older days keep only one summary per train. `/api/history/station` and the CSV export only reach this far back. |
 | `REALTIME_INTERVAL` | `30` | Seconds between realtime polls (30–3600). Metra's minimum is 30. |
 | `STATIC_CHECK_INTERVAL` | `3600` | Seconds between checks for a new schedule (60–86400). Doesn't affect the 30-second train updates. |
 | `STATIC_FULL_REFRESH_DAYS` | `7` | Re-download the whole schedule this often even if Metra says it hasn't changed (0 turns it off). |
@@ -324,6 +336,8 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `STOP_ALERTS` | `true` | Stop alerts through ntfy (see "Stop alerts"). `false` turns them off. |
 | `NTFY_URL` | `https://ntfy.sh` | Your own ntfy server, if you run one. |
 | `NTFY_TOKEN` | *(empty)* | ntfy access token, for a server or topic that needs one. Or `NTFY_TOKEN_FILE`. |
+| `HOME_ASSISTANT_URL` | *(empty)* | Send stop alerts through Home Assistant instead of ntfy, e.g. `http://192.168.1.10:8123` (needs the token too). See "Stop alerts". |
+| `HOME_ASSISTANT_TOKEN` | *(empty)* | A Home Assistant long-lived access token (your profile → Security). Or `HOME_ASSISTANT_TOKEN_FILE`. |
 | `ACCESS_HOSTS` | *(empty)* | Names reached through Cloudflare Access, comma-separated: each signed-in email gets its own account (see "Sign-in with Cloudflare Access"). Requests for them need a valid Access token. |
 | `ACCESS_TEAM` | *(empty)* | Your Zero Trust team domain, e.g. `yourteam.cloudflareaccess.com`. |
 | `ACCESS_AUD` | *(empty)* | The Access application's AUD tag. |
@@ -342,7 +356,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 
 ## Home Assistant: morning train notification
 
-`GET /api/now` returns the right board for the time of day (home → work in the morning on workdays, work → home after the switch time), so nothing is hard-coded in Home Assistant. `GET /api/commute?from=<station>&to=<station>&limit=3` gives a specific trip. Both include departure and arrival times, minutes until, status (`on time`, `5 min late`, `about 3 min late` for GPS estimates, `cancelled`, `scheduled`), delay reason, and a ready-to-send `message`, for example:
+`GET /api/commute?limit=3` (no stations) gives your commute leg of the moment (home → work in the morning on workdays, work → home after the switch time), so nothing is hard-coded in Home Assistant; `GET /api/commute?from=<station>&to=<station>&limit=3` gives a specific trip. (`GET /api/now` picks the leg the same way but returns the app's board, a different shape.) Both include departure and arrival times, minutes until, status (`on time`, `5 min late`, `about 3 min late` for GPS estimates, `cancelled`, `scheduled`), delay reason, and a ready-to-send `message`, for example:
 
 > Naperville → Chicago Union Station: 7:12 AM (on time), 7:30 AM (8 min late: Weather), 7:45 AM (scheduled)
 
@@ -421,6 +435,8 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/commute?from=NAME&to=NAME&limit=3` | Commute summary for Home Assistant (ids or names, `limit` 1–20). |
 | `GET /api/lines` | GeoJSON of every line. |
 | `GET /api/history/station?station=ID&days=30` | On-time %, average and worst delay, and cancellations per scheduled departure. |
+| `GET /api/history/days?days=90[&routes=BNSF,UP-N]` | On-time %, late and cancelled trains day by day, the worst days, and totals (from the daily summaries). |
+| `GET /api/history/train?route=BNSF&train=1200&days=90` | One train day by day: minutes late at its last stop, worst delay, cancelled. |
 | `GET /api/history/alerts?days=30` | Every alert seen. |
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
 | `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |

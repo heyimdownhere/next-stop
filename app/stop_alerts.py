@@ -33,9 +33,9 @@ server gives each new device id its own random ntfy topic and remembers it in
 /config/stop-alert-devices.json, along with that device's alert timing. A
 device only sees, and is only notified about, its own alerts.
 
-Notifications go through a Notifier. ntfy is the one built in today; another
-(e.g. Home Assistant's notify service) only needs a new Notifier class and a
-line in make_notifier().
+Notifications go through a Notifier: ntfy (each device's own topic), or Home
+Assistant when HOME_ASSISTANT_URL and HOME_ASSISTANT_TOKEN are set (each device
+picks its own notify service, e.g. notify.mobile_app_pixel_8, in Settings).
 """
 
 from __future__ import annotations
@@ -158,11 +158,71 @@ class NtfyNotifier(Notifier):
         r.raise_for_status()
 
 
+# A Home Assistant notify service's name: "mobile_app_pixel_8" (notify.mobile_app_pixel_8).
+HA_SERVICE = re.compile(r"^[a-z0-9_]{1,80}$")
+
+
+def ha_service_name(raw: str | None) -> str | None:
+    """'notify.mobile_app_x' or 'mobile_app_x' -> 'mobile_app_x'; None if it isn't a valid name."""
+    name = (raw or "").strip().lower().removeprefix("notify.")
+    return name if HA_SERVICE.match(name) else None
+
+
+class HomeAssistantNotifier(Notifier):
+    """Home Assistant's notify services (the companion app on each phone).
+    `to` is the device's service name, e.g. "mobile_app_pixel_8"."""
+
+    channel = "homeassistant"
+    # Not phones: these don't reach a person's pocket.
+    NOT_PHONES = {"send_message", "persistent_notification", "notify"}
+
+    def __init__(self, url: str, token: str, client: httpx.AsyncClient | None = None):
+        self.url, self.token = url.rstrip("/"), token
+        self._client = client
+
+    def describe(self) -> str:
+        return f"Home Assistant ({self.url.split('://', 1)[-1]})"
+
+    async def _request(self, method: str, path: str, **kw) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if self._client is not None:
+            r = await self._client.request(method, self.url + path, headers=headers, **kw)
+        else:
+            async with httpx.AsyncClient(timeout=SEND_TIMEOUT, follow_redirects=False) as client:
+                r = await client.request(method, self.url + path, headers=headers, **kw)
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"Home Assistant refused it (HTTP {r.status_code}): check HOME_ASSISTANT_TOKEN")
+        r.raise_for_status()
+        return r
+
+    async def services(self) -> list[str]:
+        """The notify services Home Assistant has, phones (mobile_app_...) first."""
+        r = await self._request("GET", "/api/services")
+        names = [n for d in r.json() if isinstance(d, dict) and d.get("domain") == "notify"
+                 for n in (d.get("services") or {}) if HA_SERVICE.match(n) and n not in self.NOT_PHONES]
+        return sorted(set(names), key=lambda n: (not n.startswith("mobile_app_"), n))
+
+    async def send(self, to: str, title: str, message: str, *, tags: tuple[str, ...] = (),
+                   urgent: bool = True) -> None:
+        service = ha_service_name(to)
+        if not service:
+            raise RuntimeError("No Home Assistant notify service picked for this device (Settings → Stop alerts)")
+        # The companion app's options: its own channel on Android, and for an
+        # alert about your stop, delivered at once even if the phone is dozing.
+        data: dict = {"channel": "Next Stop"}
+        if urgent:
+            data.update(priority="high", ttl=0, importance="high")
+        await self._request("POST", f"/api/services/notify/{service}",
+                            json={"title": title, "message": message, "data": data})
+
+
 def make_notifier(settings: Settings) -> Notifier | None:
     """The configured notifier, or None when stop alerts are turned off."""
-    if settings.stop_alerts:
-        return NtfyNotifier(settings.ntfy_url, settings.ntfy_token)
-    return None
+    if not settings.stop_alerts:
+        return None
+    if settings.home_assistant_url and settings.home_assistant_token:
+        return HomeAssistantNotifier(settings.home_assistant_url, settings.home_assistant_token)
+    return NtfyNotifier(settings.ntfy_url, settings.ntfy_token)
 
 
 # ---- devices and the trains they watch ----------------------------------------------------
@@ -185,6 +245,8 @@ class Device:
     walk_work: int = 10
     line_news: bool = False
     news_sent: dict[str, float] = field(default_factory=dict)
+    # With Home Assistant: this device's notify service ("mobile_app_pixel_8").
+    ha_service: str | None = None
     # The account (an email) for a signed-in account's one device (id
     # ACCOUNT_PREFIX + key); None: the owner's devices, one per browser.
     user: str | None = None
@@ -306,6 +368,23 @@ class StopAlerts:
         if not idle:
             raise ValueError("Too many devices have stop alerts set; try again later.")
         del self.devices[min(idle, key=lambda d: d.last_seen).id]
+
+    def address(self, device: Device) -> str:
+        """Where this device's notifications go: its Home Assistant notify
+        service, or its ntfy topic."""
+        if self.notifier is not None and self.notifier.channel == HomeAssistantNotifier.channel:
+            return device.ha_service or ""
+        return device.topic
+
+    def set_ha_service(self, device: Device, raw: str | None) -> Device:
+        """Pick this device's Home Assistant notify service (None or "" clears it)."""
+        name = ha_service_name(raw) if raw else None
+        if raw and not name:
+            raise ValueError("A notify service is a name like mobile_app_pixel_8")
+        with self._lock:
+            device.ha_service = name
+            self._save_devices()
+        return device
 
     def new_topic_for(self, device: Device) -> Device:
         """Give a device a fresh topic (e.g. if the old one was shared by mistake)."""
@@ -742,7 +821,7 @@ class StopAlerts:
                     # Gone through the station since the last look: say so if wanted, then stop.
                     if "arrived" in device.alerts and "arrived" not in w.sent and self.notifier:
                         try:
-                            await self.notifier.send(device.topic, f"Now at {w.stop_name}",
+                            await self.notifier.send(self.address(device), f"Now at {w.stop_name}",
                                                      f"{self._train(d)} has reached {w.stop_name}. "
                                                      "CTA Train Tracker shows it there.", tags=("train",))
                         except Exception as exc:  # noqa: BLE001
@@ -769,7 +848,7 @@ class StopAlerts:
                 kinds, title, message = todo
                 w.last_try = now
                 try:
-                    await self.notifier.send(device.topic, title, message, tags=("train",))
+                    await self.notifier.send(self.address(device), title, message, tags=("train",))
                 except Exception as exc:  # noqa: BLE001  (any failure: try again later)
                     w.last_error = str(exc) or exc.__class__.__name__
                     log.warning("Stop alert for %s not sent: %s", w.stop_name, w.last_error)
@@ -878,6 +957,10 @@ class CommuteSettings(BaseModel):
 HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
+class NotifyService(BaseModel):
+    service: str | None = Field(None, max_length=90, description='e.g. "mobile_app_pixel_8"')
+
+
 class WatchSettings(AlertSettings):
     reset: bool = False  # back to the device's settings
 
@@ -902,6 +985,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         return {"configured": n is not None, "channel": n.channel if n else None,
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
+                "ha_service": device.ha_service if n and n.channel == HomeAssistantNotifier.channel else None,
                 "settings": alerts.settings_view(device), "commute": alerts.commute_view(device),
                 "alerts": alerts.views(device), "generated_at": time.time()}
 
@@ -945,7 +1029,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
             raise HTTPException(503, f"Couldn't look up the train: {exc}")
         try:
             title, message = alerts.confirmation(w, device, d=d)
-            await alerts.notifier.send(device.topic, title, message, tags=("bell",), urgent=False)
+            await alerts.notifier.send(alerts.address(device), title, message, tags=("bell",), urgent=False)
             confirmation = "sent"
         except Exception as exc:  # noqa: BLE001  (the alert is set; only the confirmation failed)
             confirmation = str(exc) or exc.__class__.__name__
@@ -998,6 +1082,31 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         alerts.update_commute(device, changes)
         return _json(state(device))
 
+    @r.get("/stop-alerts/notify-services")
+    async def notify_services(x_device_id: str | None = Header(None)):
+        """With Home Assistant: its notify services this device can pick from
+        (phones first), and the one it has."""
+        device = device_or_400(x_device_id)
+        n = alerts.notifier
+        if not isinstance(n, HomeAssistantNotifier):
+            raise HTTPException(409, "Stop alerts don't go through Home Assistant on this server.")
+        try:
+            services = await n.services()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"Couldn't ask Home Assistant: {exc}")
+        return _json({"services": services, "ha_service": device.ha_service})
+
+    @r.put("/stop-alerts/notify-service")
+    def put_notify_service(body: NotifyService, x_device_id: str | None = Header(None)):
+        """With Home Assistant: this device's notify service, e.g. "mobile_app_pixel_8"
+        (null clears it)."""
+        device = device_or_400(x_device_id)
+        try:
+            alerts.set_ha_service(device, body.service)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return _json(state(device))
+
     @r.put("/stop-alerts/{watch_id}")
     def put_alert_settings(watch_id: str, body: WatchSettings, x_device_id: str | None = Header(None)):
         """Settings for this one alert only, on top of the device's: any of `alerts`,
@@ -1027,7 +1136,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         if alerts.notifier is None:
             raise HTTPException(409, OFF)
         try:
-            await alerts.notifier.send(device.topic, "Next Stop test", "Stop alerts will arrive like this.",
+            await alerts.notifier.send(alerts.address(device), "Next Stop test", "Stop alerts will arrive like this.",
                                        tags=("white_check_mark",), urgent=False)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"Couldn't send it: {exc}")

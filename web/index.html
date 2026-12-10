@@ -18,6 +18,8 @@
       var t = localStorage.getItem("metra.theme");
       if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
       document.documentElement.dataset.theme = t;
+      // Wall display (/?kiosk): only the commute board, in large type.
+      if (/[?&]kiosk(?:[=&]|$)/.test(location.search)) document.documentElement.classList.add("kiosk");
     })();
   </script>
 </head>
@@ -32,6 +34,7 @@
       </div>
     </div>
     <div class="topbar-right">
+      <time id="kiosk-clock" class="kiosk-clock" hidden></time>
       <span id="mode-pill" class="pill" title="">Loading…</span>
       <button id="bell-btn" class="icon-btn bell-btn" type="button" aria-label="Alerts" aria-expanded="false" aria-controls="bell-panel" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1.5 1.5 0 0 1 1.5 1.5v.6A6.5 6.5 0 0 1 18.5 10.5v4l1.8 2.7a1 1 0 0 1-.8 1.55H4.5a1 1 0 0 1-.8-1.55l1.8-2.7v-4A6.5 6.5 0 0 1 10.5 4.1v-.6A1.5 1.5 0 0 1 12 2Zm-2.5 18h5a2.5 2.5 0 0 1-5 0Z"/></svg>
@@ -191,6 +194,7 @@
           </div>
         </div>
         <div id="find-out" class="find-out" aria-live="polite" hidden></div>
+        <p id="offline-note" class="offline-note" role="status" hidden></p>
         <div id="board-notice" class="board-notice" hidden>
           <button type="button" class="bn-main" id="board-notice-main"></button>
           <button type="button" class="bn-x" id="board-notice-x" aria-label="Hide this alert" title="Hide (swipe also works)">✕</button>
@@ -315,6 +319,28 @@
     <div class="sch-scroll" id="sch-scroll"><table class="sch-grid" id="sch-grid"></table></div>
   </section>
 
+  <section id="history-page" class="settings-page history-page" aria-labelledby="hist-title" hidden>
+    <div class="settings-inner">
+      <div class="settings-head">
+        <button type="button" id="hist-back" class="back-btn" aria-label="Back">← Back</button>
+        <h2 id="hist-title">On-time history</h2>
+      </div>
+      <div class="hist-bar">
+        <div class="seg" id="hist-range" role="radiogroup" aria-label="Period">
+          <label><input type="radio" name="hist-range" value="30"><span>30 days</span></label>
+          <label><input type="radio" name="hist-range" value="90"><span>90 days</span></label>
+          <label><input type="radio" name="hist-range" value="365"><span>Year</span></label>
+        </div>
+        <div class="seg" id="hist-lines" role="radiogroup" aria-label="Lines">
+          <label><input type="radio" name="hist-lines" value="mine"><span>My lines</span></label>
+          <label><input type="radio" name="hist-lines" value="all"><span>All lines</span></label>
+        </div>
+      </div>
+      <div id="hist-body" class="hist-body" aria-live="polite"></div>
+      <p class="settings-credits muted small">From Metra's realtime predictions, recorded by this server. Not sponsored, affiliated, or operated by Metra.</p>
+    </div>
+  </section>
+
   <section id="settings-page" class="settings-page" aria-labelledby="settings-title" hidden>
     <div class="settings-inner">
     <div class="settings-head">
@@ -341,7 +367,12 @@
         <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>
       </div>
       <div id="stop-alerts-form" hidden>
-        <div class="sa-sub">
+        <div class="sa-sub" id="sa-ha" hidden>
+          <p class="small">Alerts arrive through <b>Home Assistant</b>'s companion app. Pick this phone:</p>
+          <div class="sa-topic"><select id="sa-ha-service" aria-label="This device's Home Assistant notify service"><option value="">Loading…</option></select></div>
+          <p class="hint" id="sa-ha-note">Phones show as <code>mobile_app_…</code>: Home Assistant's notify service for each phone with the companion app.</p>
+        </div>
+        <div class="sa-sub" id="sa-ntfy">
           <p class="small"><b>1.</b> Install the free <b>ntfy</b> app on this phone. <b>2.</b> Subscribe to this device's own topic:</p>
           <div class="sa-topic"><input type="text" id="sa-topic" readonly aria-label="This device's ntfy topic"><button type="button" id="sa-copy" class="secondary-btn">Copy</button></div>
           <p class="small"><a id="sa-app-link" class="secondary-btn" href="#">Subscribe in the ntfy app</a> <a id="sa-web-link" href="#" target="_blank" rel="noopener">or open it in the browser</a></p>
@@ -370,7 +401,7 @@
         </fieldset>
         <fieldset class="seg-field" id="sa-commute">
           <legend>Commute</legend>
-          <p class="hint">Uses your home and work stations and workdays (Settings → Home and work). Same ntfy topic.</p>
+          <p class="hint">Uses your home and work stations and workdays (Settings → Home and work). Sent the same way as stop alerts.</p>
           <div class="sa-leave">
             <span>Leave-now, mornings: first train from home at or after</span>
             <input type="time" id="sa-leave-am" aria-label="Morning: earliest train from home">
@@ -455,6 +486,12 @@
       </fieldset>
     </form>
 
+    <section class="settings-card" id="settings-history" hidden>
+      <div class="card-head"><h3>On-time history</h3><span class="muted small">Metra</span></div>
+      <p class="muted small">How often trains ran on time, day by day, and the worst days, for your lines or all of Metra. Open a train's sheet for that train's own record.</p>
+      <button type="button" id="settings-history-open" class="secondary-btn">Show on-time history</button>
+    </section>
+
     <section class="settings-card">
       <div class="card-head"><h3>About</h3></div>
       <dl id="settings-about" class="kv"></dl>
@@ -475,6 +512,7 @@
   <script defer src="map.js"></script>
   <script defer src="cta.js"></script>
   <script defer src="schedule.js"></script>
+  <script defer src="history.js"></script>
   <script defer src="app.js"></script>
 </body>
 </html>

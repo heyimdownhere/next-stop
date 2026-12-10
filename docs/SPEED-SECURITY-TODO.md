@@ -107,7 +107,7 @@ The app is meant for a home network or Tailscale, with no login. These items kee
 
 - [x] **Speed up CTA history queries.**
   - `run_today` (`cta_history.py:238`) filters a whole service day (about 47,000 rows) by run number using the time index. It runs every time a CTA train sheet opens or refreshes (every 30 s). Add an index on `(run, t)`, or only look back a few hours. *Done:* looks back 3 hours (no new index, so no extra disk).
-  - `board_stats` loads 30 days of a station's rows into Python and filters them by hour and day type there (`_station_rows`, line 169). Busy stations return tens of thousands of rows. The result is cached for 10 minutes, but a daily summary table would make this and `/api/cta/history/station` near-instant. That's the same work as TODO.md's "Shrink old history" idea. *Done differently:* the database now only returns the hours that can count (about 4% of a station's rows), and Python still checks each one. Checked against both 2026 clock changes. The daily summary table stays in TODO.md.
+  - `board_stats` loads 30 days of a station's rows into Python and filters them by hour and day type there (`_station_rows`, line 169). Busy stations return tens of thousands of rows. The result is cached for 10 minutes, but a daily summary table would make this and `/api/cta/history/station` near-instant. That's the same work as TODO.md's "Shrink old history" idea. *Done differently:* the database now only returns the hours that can count (about 4% of a station's rows), and Python still checks each one. Checked against both 2026 clock changes. The daily summary table stays in TODO.md (*later done:* `train_days`, per train rather than per station).
 
 ### Smaller wins
 
@@ -121,4 +121,4 @@ The app is meant for a home network or Tailscale, with no login. These items kee
 - [x] Metra's `_read_csv` (`static_gtfs.py`) loads every `stop_times` row into a list of dicts before using any. Reading row by row, as the CTA parser does, lowers peak memory during a schedule update.
 - [x] `_snap_to_shape` (`tracker_map.py:93`) checks every point of the line's shape for each train. That's fine today because the train list is cached for 10 s. If shapes get more detailed, remember each train's last segment and search near it.
 - [x] `BaseMap._open` checks the map file's timestamp on every tile request. Checking at most once a second would save a system call per tile.
-- [ ] **Not done:** a service worker for an instant, offline start. It's a new feature rather than a fix, and stays in TODO.md "Ideas".
+- [x] *Done later (TODO.md "Ideas"):* a service worker for an instant, offline start (`web/sw.js`).

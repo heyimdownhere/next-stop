@@ -22,6 +22,9 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  // Wall display (/?kiosk, set up in index.html): the board for the commute
+  // leg of the moment, in large type, with no map, boxes or buttons.
+  const KIOSK = document.documentElement.classList.contains("kiosk");
 
   // ---------- motion: one set of helpers so everything moves the same way ----------
   const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -113,16 +116,52 @@
   async function api(path) {
     const r = await fetch(path, { cache: "no-store" });
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+    // With no connection the service worker (sw.js) answers with the copy it
+    // saved, marked with when (ms).
+    const savedAt = Number(r.headers.get("x-saved-at")) || 0;
+    setOffline(savedAt);
     const data = await r.json();
-    // No connection: the service worker (sw.js) answered with the last copy it kept.
-    const cachedAt = Number(r.headers.get("X-SW-Cached-At")) || 0;
-    if (cachedAt && data && typeof data === "object" && !Array.isArray(data)) data.offline_at = cachedAt / 1000;
-    // Countdowns use the server's clock, not the phone's (which may be off); an old copy's
-    // clock would stop them, so it doesn't count.
-    if (!cachedAt && data && typeof data.generated_at === "number") {
+    // Countdowns use the server's clock, not the phone's (which may be off).
+    // A saved answer's clock is old, so it's left out.
+    if (!savedAt && data && typeof data.generated_at === "number") {
       state.clockOffset = data.generated_at - Date.now() / 1000;
     }
     return data;
+  }
+
+  // ---------- offline: the last board, saved on this phone ----------
+  state.savedAt = null;  // ms: when the oldest saved answer on screen was saved; null when online
+  function setOffline(savedAt) {
+    const was = state.savedAt;
+    state.savedAt = savedAt ? Math.min(was || savedAt, savedAt) : null;
+    if (was !== state.savedAt) showOffline();
+  }
+  function showOffline() {
+    const el = $("offline-note");
+    el.hidden = !state.savedAt;
+    if (state.savedAt) {
+      const at = state.savedAt / 1000;
+      const when = Date.now() / 1000 - at > 12 * 3600 ? fmtDateTime(at) : fmtTime(at);
+      el.textContent = `No connection. Showing trains saved at ${when}; times may have changed.`;
+      const pill = $("mode-pill");
+      pill.classList.remove("live");
+      pill.classList.add("warn");
+      pill.textContent = "Offline";
+      pill.title = `No connection to the server. Saved at ${when}.`;
+    } else if (state.status) {
+      refreshStatus();  // back online: the pill says Live again
+    }
+  }
+  // The app opens instantly next time, even with no signal (https only:
+  // browsers allow service workers on secure addresses and localhost).
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then((reg) => {
+        // Files loaded before the worker was in charge (the first visit): save them too.
+        const urls = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith(location.origin));
+        if (reg.active) reg.active.postMessage({ type: "save", urls });
+      }).catch((e) => console.warn("Offline start unavailable:", e));
+    });
   }
   const serverNow = () => Date.now() / 1000 + (state.clockOffset || 0);
 
@@ -928,9 +967,10 @@
       $("board-title").textContent = "Choose a station";
       $("board-list").innerHTML = "";
       $("board-notice").hidden = true;
-      showEmpty(state.home.home_station || state.home.work_station
-        ? "Search for a station above, tap one on the map, or tap Home / Work."
-        : "Search for a station above, or tap one on the map.");
+      showEmpty(KIOSK ? "No commute set yet. Open the app without ?kiosk, set your home (and work) station, then reload this page."
+        : state.home.home_station || state.home.work_station
+          ? "Search for a station above, tap one on the map, or tap Home / Work."
+          : "Search for a station above, or tap one on the map.");
       updateHomeUi();
       return;
     }
@@ -1210,10 +1250,12 @@
     lastFirst = key;
   }
   function renderBoardInner() {
-    const d = state.departures;
+    let d = state.departures;
     renderBoardNotice();
     if (!d) return;
     const now = serverNow();
+    // A saved board (no connection): trains that have left by now are gone.
+    if (state.savedAt && Array.isArray(d.departures)) d = { ...d, departures: d.departures.filter((r) => r.time >= now - 60) };
     if (d.kind === "line") { renderLineTimetable(d, now); return; }
     const from = d.station ? d.station.name : "";
     const tag = viewTag();
@@ -1237,14 +1279,6 @@
     $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
     $("data-line").hidden = false;
     if (d.tab !== "timetable") announceFirst(d);
-    $("board-updated").classList.toggle("offline", !!d.offline_at);
-    if (d.offline_at) {
-      const note = `Offline — last updated ${fmtTime(d.offline_at)}`;
-      $("board-updated").textContent = note;
-      $("data-line").textContent = `${note}. ${$("data-line").textContent}`;
-    }
-    // An old copy (offline): leave out the trains that have gone since.
-    if (d.offline_at && Array.isArray(d.departures)) d.departures = d.departures.filter((r) => r.time > now - 60);
     if (d.tab === "timetable") { renderTimetable(d, now, from); return; }
     if (!d.departures.length) {
       $("board-list").innerHTML = "";
@@ -1464,6 +1498,21 @@
     if (d) b.textContent = `⌃ Drag up for all ${d.stops.length} stops`;
   }
 
+  // A Metra train's own on-time record (history.js), when the server keeps history.
+  const trainNumber = (d) => d.train || ((String(d.trip_id || "").match(/^[^_]+_[A-Z]+(\d+)_/) || [])[1]) || null;
+  function histButton(d) {
+    const h = state.status && state.status.history;
+    const num = !d.cta && trainNumber(d);
+    if (!h || !h.enabled || !num || !d.route_id) return "";
+    return `<button type="button" class="link-btn ts-hist" data-hist-route="${esc(d.route_id)}" data-hist-train="${esc(num)}">On-time record for #${esc(num)} ›</button>`;
+  }
+  $("ts-head").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-hist-train]");
+    if (!b) return;
+    closeTrip(true);  // the history page takes the sheet's place in the back history
+    HistoryPage.open({ route: b.dataset.histRoute, train: b.dataset.histTrain });
+  });
+
   function renderTrip(d) {
     const now = serverNow();
     const stops = d.stops;
@@ -1508,7 +1557,7 @@
     }
     $("ts-head").innerHTML = `<div class="ts-title">${chip(d.route_short, d.color, d.text_color)}
         <b id="ts-title">${d.train ? `#${esc(d.train)} ` : ""}to ${esc(d.destination || last.name)}</b>${pill}</div>
-      <div class="ts-sum">${cells.join("")}</div>${alertLine}`;
+      <div class="ts-sum">${cells.join("")}</div>${alertLine}${histButton(d)}`;
     const home = (d.cta ? CTA.profile() : state.home) || {};
     const tag = (st) => st.station_id && st.station_id === home.home_station ? '<span class="ts-tag home">Home</span>'
       : st.station_id && st.station_id === home.work_station ? '<span class="ts-tag work">Work</span>' : "";
@@ -1655,8 +1704,10 @@
   let pickersOpen = false;  // "Change" shows hidden pickers for a moment
 
   // ---------- tabs: next trains + map / today's timetable ----------
-  state.tab = ["timetable", "map"].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "live";
-  const mapHidden = () => state.tab === "timetable";
+  state.tab = !KIOSK && ["timetable", "map"].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "live";
+  const mapHidden = () => state.tab === "timetable" || KIOSK;
+  // The wall display shows your lines' alerts across the top (it has no bell to tap). Not saved.
+  if (KIOSK) Object.assign(view, { alerts: "banner", alertLines: "mine", pickers: "hide" });
   const COUNT_PRESETS = ["3", "5", "8", "10"];
   const clampCount = (v) => Math.min(50, Math.max(1, parseInt(v, 10) || 5));
   const boardCount = () => clampCount(view.count);
@@ -1716,8 +1767,8 @@
     tabBar.style.setProperty("--tab-i", String(Math.max(0, tabs.findIndex((b) => b.dataset.tab === state.tab))));
     tabBar.style.setProperty("--tab-n", String(tabs.length));
     const wasMapOnly = document.body.classList.contains("map-only");
-    $("board-list").hidden = mapHidden();
-    $("tt").hidden = !mapHidden();
+    $("board-list").hidden = state.tab === "timetable";
+    $("tt").hidden = state.tab !== "timetable";
     const wasHidden = document.body.classList.contains("no-map");
     document.body.classList.toggle("no-map", mapHidden());
     document.body.classList.toggle("map-only", state.tab === "map");
@@ -2079,6 +2130,10 @@
     if (!sa.configured) return;
     $("stop-alerts-to").textContent = sa.sends_to;
     $("sa-device").textContent = deviceId().slice(0, 11);
+    const viaHa = sa.channel === "homeassistant";
+    $("sa-ha").hidden = !viaHa;
+    $("sa-ntfy").hidden = viaHa;
+    if (viaHa) fillHaServices(sa.ha_service);
     const sub = sa.subscribe || {};
     $("sa-topic").value = sub.topic || "";
     $("sa-app-link").href = sub.app_url || "#";
@@ -2156,6 +2211,32 @@
     const data = await stopAlertRequest("POST", "/api/stop-alerts/new-topic");
     if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("New topic made. Subscribe to it in ntfy."); }
   });
+  // Home Assistant: which notify service is this phone. The list is asked for once per visit.
+  let haServices = null;
+  async function fillHaServices(current) {
+    const sel = $("sa-ha-service");
+    if (haServices === null) {
+      haServices = [];
+      try {
+        const r = await fetch("/api/stop-alerts/notify-services", { cache: "no-store", headers: deviceHeaders() });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+        haServices = data.services || [];
+        $("sa-ha-note").textContent = "Phones show as mobile_app_…: Home Assistant's notify service for each phone with the companion app.";
+      } catch (e) {
+        haServices = null;  // ask again next time
+        $("sa-ha-note").textContent = `Couldn't get the list from Home Assistant (${e.message}).`;
+      }
+    }
+    const names = [...new Set([...(haServices || []), ...(current ? [current] : [])])];
+    sel.innerHTML = `<option value="">${names.length ? "Choose this phone…" : "None found"}</option>`
+      + names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.value = current || "";
+  }
+  $("sa-ha-service").addEventListener("change", async (e) => {
+    const data = await stopAlertRequest("PUT", "/api/stop-alerts/notify-service", { service: e.target.value || null });
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast(e.target.value ? "Saved. Send a test to check it." : "Cleared."); }
+  });
   $("sa-test").addEventListener("click", async () => {
     if (await stopAlertRequest("POST", "/api/stop-alerts/test")) toast("Test sent. Check your phone.");
   });
@@ -2193,6 +2274,7 @@
   $("settings-back").addEventListener("click", closeSettings);
   $("settings-done").addEventListener("click", closeSettings);
   $("settings-commute-edit").addEventListener("click", () => openCommute());
+  $("settings-history-open").addEventListener("click", () => HistoryPage.open());
 
   // Signed in through Cloudflare Access: who you are, and a way out. Your own
   // account (not the server's owner) has its commute and alerts for itself.
@@ -2242,6 +2324,7 @@
       }[mapSt.state] || null],
       ["Trains update", `every ${state.interval}s`],
     ]);
+    $("settings-history").hidden = !(s.history && s.history.enabled);
     const theme = document.documentElement.dataset.theme;
     document.querySelectorAll("input[name=theme]").forEach((r) => { r.checked = r.value === theme; });
     syncCountUi();
@@ -2347,15 +2430,26 @@
         if (st) st.routes.forEach((r) => myLines.add(r));
       }
     }
-    const isMine = (a) => a.routes.some((r) => myLines.has(r.id));
+    // Your own stations: an alert naming one (an elevator out, an entrance closed) is yours
+    // whatever line it's filed under.
+    const myStations = CTA.active() ? new Set()
+      : new Map([[state.home.home_station, "Home"], [state.home.work_station, "Work"], [state.station, "Here"]].filter(([id]) => id).reverse());
+    const atMine = (a) => (a.station_ids || []).find((id) => myStations.has(id));
+    const isMine = (a) => a.routes.some((r) => myLines.has(r.id)) || !!atMine(a);
     // Alerts you haven't hidden come first, so a new one leads the banner.
-    // Then timetable changes before other notices (elevators, construction...).
-    const fresh = (a) => (dismissed.has(a.id) ? 2 : 0) + (a.schedule_change ? 0 : 1);
+    // Then timetable changes and your stations before other notices (construction...).
+    const fresh = (a) => (dismissed.has(a.id) ? 2 : 0) + (a.schedule_change || atMine(a) ? 0 : 1);
+    const stationTag = (a) => {
+      const id = atMine(a);
+      if (!id) return "";
+      const st = state.stationById.get(id);
+      return ` <span class="badge stn" title="${esc(st ? st.name : "")}">${esc(myStations.get(id) === "Here" ? (st ? st.name : "This station") : `${myStations.get(id)} station`)}</span>`;
+    };
     const mine = alerts.filter(isMine).sort((x, y) => fresh(x) - fresh(y));
     const other = view.alertLines === "mine" ? [] : alerts.filter((a) => !isMine(a)).sort((x, y) => fresh(x) - fresh(y));
     bannerIds = [...mine, ...other].map((a) => a.id);
     const item = (a) => `<li class="${dismissed.has(a.id) ? "" : "unseen"}">
-      <div>${a.routes.map((r) => chip(r.short_name, r.color, r.text_color)).join(" ")}${a.schedule_change ? ' <span class="badge schedchg">Schedule change</span>' : ""}</div>
+      <div>${a.routes.map((r) => chip(r.short_name, r.color, r.text_color)).join(" ")}${a.schedule_change ? ' <span class="badge schedchg">Schedule change</span>' : ""}${stationTag(a)}</div>
       <h3>${esc(a.header)}</h3>
       ${a.description && a.description !== a.header ? `<p>${esc(a.description)}</p>` : ""}
       ${safeUrl(a.url) ? `<p><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">More info</a></p>` : ""}
@@ -2406,18 +2500,29 @@
     if (CTA.active()) { el.hidden = true; return; }
     const d = state.departures;
     const routes = new Set(((d && d.departures) || []).map((r) => r.route_id));
+    // Schedule changes on the lines shown, and alerts at the board's own stations.
+    const here = new Set([d && d.station && d.station.id, d && d.to && d.to.id].filter(Boolean));
+    const atHere = (a) => (a.station_ids || []).find((id) => here.has(id));
     const hits = view.alerts === "off" ? []
-      : (state.alerts || []).filter((a) => a.schedule_change && a.routes.some((r) => routes.has(r.id)))
-        .sort((x, y) => noticeHidden.has(x.id) - noticeHidden.has(y.id));  // ones you haven't hidden first
+      : (state.alerts || []).filter((a) => (a.schedule_change && a.routes.some((r) => routes.has(r.id))) || atHere(a))
+        .sort((x, y) => (noticeHidden.has(x.id) - noticeHidden.has(y.id))   // ones you haven't hidden first
+          || ((y.schedule_change ? 1 : 0) - (x.schedule_change ? 1 : 0)));
     noticeIds = hits.map((a) => a.id);
-    // Hidden once swiped away / ✕'d, until a schedule-change alert we haven't hidden shows up.
+    // Hidden once swiped away / ✕'d, until an alert we haven't hidden shows up.
     const show = hits.length && !hits.every((a) => noticeHidden.has(a.id));
     el.style.transform = ""; el.style.opacity = "";
     if (!show) { el.hidden = true; return; }
     if (el.hidden) enter(el);
-    const lines = [...new Set(hits.flatMap((a) => a.routes.filter((r) => routes.has(r.id)).map((r) => r.short_name)))];
-    $("board-notice-main").innerHTML = `<span class="badge schedchg">Schedule change</span>
-      <span class="txt"><b>${esc(lines.join(", "))}:</b> ${esc(hits[0].header)}</span>
+    const first = hits[0];
+    const lines = [...new Set(hits.filter((a) => a.schedule_change).flatMap((a) => a.routes.filter((r) => routes.has(r.id)).map((r) => r.short_name)))];
+    const stn = !(first.schedule_change && lines.length) && state.stationById.get(atHere(first));
+    const badge = first.schedule_change ? '<span class="badge schedchg">Schedule change</span>' : '<span class="badge stn">At this station</span>';
+    $("board-notice-main").innerHTML = `${badge}
+      <span class="txt">${(() => {
+        const who = stn ? stn.name : lines.join(", ");
+        // Metra's alerts often start with the station's name already.
+        return first.header.toLowerCase().startsWith(who.toLowerCase()) ? "" : `<b>${esc(who)}:</b> `;
+      })()}${esc(first.header)}</span>
       ${hits.length > 1 ? `<span class="more">+${hits.length - 1}</span>` : ""}`;
     el.title = hits.map((a) => a.header).join("\n");
   }
@@ -2474,7 +2579,7 @@
 
   // ---------- status ----------
   async function refreshStatus() {
-    try { state.status = await api("/api/status"); } catch (e) { return false; }
+    try { state.status = await api("/api/status"); state.unreachable = false; } catch (e) { state.unreachable = !(e.message || "").includes("HTTP"); return false; }
     const s = state.status;
     if (s.timezone !== state.tz) { state.tz = s.timezone; timeFmt = null; dateTimeFmt = null; }
     state.interval = Math.max(30, s.realtime_interval || 30);
@@ -2499,18 +2604,13 @@
       const errs = Object.entries(s.feeds || {}).filter(([, f]) => f.error).map(([n, f]) => `${n}: ${f.error}`);
       pill.title = errs.join("\n") || "Waiting for realtime data; showing schedule.";
     }
-    if (s.offline_at) {
-      pill.classList.remove("live");
-      pill.classList.add("warn");
-      pill.textContent = "Offline";
-      pill.title = `No connection: showing what was last loaded, at ${fmtTime(s.offline_at)}.`;
-    }
     $("data-version").textContent = s.static_version ? `Schedule version: ${s.static_version}.` : "";
     if (s.static_loaded && state.stations.length) refreshProfile();
     mapView.setMapStatus(s.map);
     if (!$("map-head").hidden && state.stations.length) renderMapHead();
     if (!$("tt-head").hidden) renderTtHead();
     if (CTA.active()) CTA.updatePill();
+    if (state.savedAt) showOffline();  // the pill says Offline, not what the saved status said
     return s.static_loaded;
   }
 
@@ -2521,7 +2621,8 @@
     const changed = JSON.stringify(p.leg) !== JSON.stringify(state.home.leg);
     state.home = p;
     if (CTA.active()) return;  // Metra's commute; applied when you switch back
-    if (changed && wasOnLeg && p.leg) goToLeg();  // follow the commute only if you were on it
+    // Follow the commute only if you were on it (the wall display always does).
+    if (changed && (wasOnLeg || KIOSK) && p.leg) goToLeg();
     else updateHomeUi();
   }
 
@@ -2537,7 +2638,8 @@
     let pending = fetchAll();
     if (!(await refreshStatus())) {
       while (!(await refreshStatus())) {
-        showEmpty("Downloading Metra schedule… this takes a few seconds on first start.");
+        showEmpty(state.unreachable ? "Can't reach the Next Stop server. Check your connection; retrying…"
+          : "Downloading Metra schedule… this takes a few seconds on first start.");
         await new Promise((r) => setTimeout(r, 3000));
       }
       pending = fetchAll();
@@ -2609,12 +2711,24 @@
     homeStation: () => state.home && state.home.home_station,
     workStation: () => state.home && state.home.work_station,
   });
+  HistoryPage.init({
+    api, esc, chip, enter, leave, serverNow,
+    tz: () => state.tz,
+    // "My lines": your commute's lines: those serving both home and work (just home's with no work set).
+    myRoutes: () => {
+      const routes = (id) => ((id && state.stationById.get(id)) || {}).routes || [];
+      const home = routes(state.home && state.home.home_station), work = routes(state.home && state.home.work_station);
+      const both = home.filter((r) => work.includes(r));
+      return both.length ? both : home;
+    },
+  });
   CTA.init({
     api, esc, chip, enter, toast, putJson, fmtTime, fmtDateTime, bigTime, untilText, serverNow, lineView, lineViewToggle, runningRow,
     boardCount: () => boardCount(), mapTrainsAll: () => view.mapTrains === "all", updateClear: () => updateClear(), openCommute: () => openCommute(),
     hidePickers: () => $("hide-pickers-btn").click(),
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead,
     tab: () => state.tab,
+    savedAt: () => state.savedAt,
     selectedTrip: () => state.selectedTrip,
     pickersShown: () => state.tab === "timetable" || !pickersHidden() || pickersOpen,
     setAlerts: (list) => { state.alerts = list; renderAlerts(); },
@@ -2639,20 +2753,19 @@
       refreshAlerts();
     },
   });
+  // Wall display: a big clock, and the screen kept on while it's showing.
+  if (KIOSK) {
+    const clock = $("kiosk-clock");
+    clock.hidden = false;
+    const tickClock = () => { clock.textContent = fmtTime(serverNow()); };
+    tickClock();
+    setInterval(tickClock, 5000);
+    const keepAwake = () => {
+      if (document.visibilityState === "visible" && navigator.wakeLock) navigator.wakeLock.request("screen").catch(() => {});
+    };
+    keepAwake();
+    document.addEventListener("visibilitychange", keepAwake);
+  }
   applyView();
   boot().catch((e) => { console.error(e); showEmpty("Something went wrong loading the app. Reload to retry."); });
-
-  // ---------- offline app shell (sw.js) ----------
-  // Its version follows the versioned addresses of this page's files, so a new release
-  // installs a new worker (which drops the old copies) without any build step.
-  if ("serviceWorker" in navigator && window.isSecureContext) {
-    const stamps = [...document.querySelectorAll("script[src], link[href]")]
-      .map((el) => el.getAttribute("src") || el.getAttribute("href"))
-      .filter((u) => /[?&]v=|@[0-9a-f]+\//.test(u)).join("|");
-    let h = 0;
-    for (let i = 0; i < stamps.length; i++) h = (Math.imul(h, 31) + stamps.charCodeAt(i)) >>> 0;
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register(`sw.js?shell=${h.toString(16)}`).catch((e) => console.warn("Service worker:", e));
-    });
-  }
 })();

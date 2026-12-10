@@ -40,11 +40,18 @@ MAX_DOWNLOAD = 200 * 1024 * 1024
 ALERTS_INTERVAL = 180
 
 
+def _parent_station(s: StaticData, stop_id: str) -> str | None:
+    """The station (as /api/stations lists it) a stop belongs to."""
+    parent = (s.stops.get(stop_id) or {}).get("parent")
+    return parent if parent in s.station_children else stop_id if stop_id in s.station_children else None
+
+
 class TrackerCore:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.cache = StaticCache(settings.config_dir)
-        self.history = History(settings.config_dir / "history.db", settings.history_days)
+        self.history = History(settings.config_dir / "history.db", settings.history_days,
+                               settings.history_detail_days)
         self._static: StaticData | None = None
         self._derived: dict[str, Any] = {}
         self.static_error: str | None = None
@@ -740,6 +747,8 @@ class TrackerCore:
                     for r in a.route_ids
                 ],
                 "stops": [s.stop_name(x) if s else x for x in a.stop_ids],
+                # The stations it names (as /api/stations ids): elevators, entrances, platforms...
+                "station_ids": sorted({st for x in a.stop_ids if (st := _parent_station(s, x))}) if s else [],
             })
         return out
 
