@@ -9,12 +9,13 @@
  * - Only plain 200 answers from this server are kept: never a redirect (Cloudflare Access
  *   sends one when a sign-in runs out; it goes back to the page untouched), never
  *   anything else from another site, never a POST, never sign-in or account pages.
- * - The page registers sw.js?v=<shell version>: a new version installs a new worker,
+ * - The page registers sw.js?shell=<version>: a new version installs a new worker,
  *   which takes over at once and drops the old caches.
  */
 "use strict";
 
-const VERSION = new URL(self.location.href).searchParams.get("v") || "0";
+// Not "?v=": the server would mark that address as cacheable for a year.
+const VERSION = new URL(self.location.href).searchParams.get("shell") || "0";
 const SHELL = `next-stop-shell-${VERSION}`;
 const DATA = "next-stop-data-v1";
 // Answers worth having offline (exact paths). /api/settings is the commute (station ids),

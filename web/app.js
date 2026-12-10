@@ -2652,7 +2652,7 @@
     let h = 0;
     for (let i = 0; i < stamps.length; i++) h = (Math.imul(h, 31) + stamps.charCodeAt(i)) >>> 0;
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register(`sw.js?v=${h.toString(16)}`).catch((e) => console.warn("Service worker:", e));
+      navigator.serviceWorker.register(`sw.js?shell=${h.toString(16)}`).catch((e) => console.warn("Service worker:", e));
     });
   }
 })();
