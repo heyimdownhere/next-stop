@@ -69,7 +69,7 @@ Over the first days and weeks:
 - [ ] Store train positions in history too (currently predictions, cancellations and alerts only).
 - [x] Update GitHub Actions versions to clear the "Node.js 20 is deprecated" warning.
 - [x] Run the container as a non-root user (Unraid's 99:100): the entrypoint switches to `PUID:PGID`.
-- [x] Shrink old history: full detail for 90 days (`HISTORY_DETAIL_DAYS`), then one summary row per train and day (about 1 GB/year → tens of MB). The first prune after updating sums up every day already recorded; check the log line "Pruned … rows (stop detail after 90 days …)" and the database size a day later.
+- [x] Shrink old history: full detail for 90 days (`HISTORY_DETAIL_DAYS`), then one summary row per train and day (about 1 GB/year → tens of MB). The first prune after updating sums up every day already recorded; check the log line "Pruned … rows (stop detail after 90 days …)" and the database size a day later (it should shrink: deleted rows are now handed back to the disk; before, only one page was freed per prune). The deletes go a few thousand rows at a time, so live recording is never held up for more than a few tens of milliseconds.
 
 ## Done
 

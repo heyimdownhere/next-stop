@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +20,12 @@ class SqliteStore:
     # Bump in a subclass when its tables change, and handle the old version in _migrate.
     SCHEMA_VERSION = 1
     LABEL = "History"
+    # Big deletes and the space they free are done a slice at a time, each its
+    # own short transaction with a pause after it, so recording (which needs the
+    # write lock every 30 s) never waits more than one slice.
+    DELETE_BATCH = 5000      # rows
+    VACUUM_BATCH = 250       # pages (4 KB each)
+    BATCH_PAUSE = 0.02       # seconds
 
     def __init__(self, path: Path, retention_days: int):
         self.path = path
@@ -97,19 +104,54 @@ class SqliteStore:
         space again). If that fails it's tried again at the next prune."""
         if not self._db:
             return
-        with self._lock:
-            try:
+        try:
+            with self._lock:
+                if not self._db:
+                    return
                 mode = self._db.execute("PRAGMA auto_vacuum").fetchone()[0]
                 if mode != 2 and not self._compacted:
                     log.info("%s: switching on incremental space reuse (one-off VACUUM of %s)", self.LABEL, self.path.name)
                     self._db.execute("PRAGMA auto_vacuum=INCREMENTAL")
                     self._db.execute("VACUUM")
                     self._compacted = True
-                else:
-                    self._db.execute("PRAGMA incremental_vacuum")
-                self._db.execute("PRAGMA optimize")
-            except sqlite3.Error as exc:
-                log.warning("%s upkeep failed (%s); trying again later", self.LABEL, exc)
+            self._free_pages()
+            with self._lock:
+                if self._db:
+                    self._db.execute("PRAGMA optimize")
+        except sqlite3.Error as exc:
+            log.warning("%s upkeep failed (%s); trying again later", self.LABEL, exc)
+
+    def _free_pages(self) -> None:
+        """Hand the free pages back to the disk, VACUUM_BATCH at a time.
+
+        The pragma frees one page per step, so it has to be read to the end
+        (a bare execute() frees a single page)."""
+        left = None
+        while True:
+            with self._lock:
+                if not self._db:
+                    return
+                self._db.execute(f"PRAGMA incremental_vacuum({self.VACUUM_BATCH})").fetchall()
+                now_left = self._db.execute("PRAGMA freelist_count").fetchone()[0]
+            if not now_left or (left is not None and now_left >= left):
+                return
+            left = now_left
+            time.sleep(self.BATCH_PAUSE)
+
+    def _delete_batched(self, table: str, where: str, params: tuple = ()) -> int:
+        """DELETE FROM table WHERE where, DELETE_BATCH rows at a time (each its
+        own transaction). The table needs a rowid. Returns the rows deleted."""
+        total = 0
+        sql = f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)"
+        while True:
+            with self._lock:
+                if not self._db:
+                    return total
+                n = self._db.execute(sql, (*params, self.DELETE_BATCH)).rowcount
+            total += n
+            if n < self.DELETE_BATCH:
+                return total
+            time.sleep(self.BATCH_PAUSE)
 
     def _write_many(self, sql: str, rows: list[tuple]) -> None:
         """All rows or none."""

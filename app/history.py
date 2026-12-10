@@ -281,12 +281,17 @@ class History(SqliteStore):
         cutoff = int(now) - self.retention_days * 86400
         detail_cutoff = int(now) - self.detail_days * 86400
         oldest_day = datetime.fromtimestamp(cutoff, self.tz).date().isoformat()
+        # Batched: the first prune after the update drops months of detail
+        # (millions of rows), which in one go would hold up recording for seconds.
+        n = self._delete_batched("stop_observations", "scheduled < ?", (cutoff,))
+        # The "+" keeps SQLite on the `scheduled` index: through the service_date
+        # one, each batch would re-read every recent summed-up day.
+        n += self._delete_batched(
+            "stop_observations",
+            "scheduled < ? AND +service_date IN (SELECT service_date FROM summarized_days)", (detail_cutoff,))
         with self._lock:
-            n = self._db.execute("DELETE FROM stop_observations WHERE scheduled < ?", (cutoff,)).rowcount
-            detail = self._db.execute(
-                """DELETE FROM stop_observations WHERE scheduled < ?
-                   AND service_date IN (SELECT service_date FROM summarized_days)""", (detail_cutoff,)).rowcount
-            n += detail
+            if not self._db:
+                return n
             n += self._db.execute("DELETE FROM alerts_log WHERE last_seen < ?", (cutoff,)).rowcount
             n += self._db.execute("DELETE FROM train_days WHERE service_date < ?", (oldest_day,)).rowcount
             self._db.execute("DELETE FROM summarized_days WHERE service_date < ?", (oldest_day,))

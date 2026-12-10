@@ -63,6 +63,37 @@ def test_old_detail_goes_but_the_daily_summaries_stay(tmp_path):
     assert len(h.train("BNSF", "1200", 365, now=NOW)) == 2
 
 
+def test_a_big_prune_goes_in_slices_and_gives_the_space_back(tmp_path):
+    """The first prune after the update drops months of detail: it's deleted a
+    slice at a time (recording never waits for all of it), and the freed pages
+    are handed back to the disk."""
+    h = _history(tmp_path, retention=365, detail=31)
+    h.DELETE_BATCH, h.VACUUM_BATCH, h.BATCH_PAUSE = 7, 5, 0
+    h.record_observations([r for k in range(40, 50) for r in _stops(TODAY - timedelta(days=k), "BNSF_BN1200_V1_A",
+                                                                       [0, 60, 120, 180, 240, 300])])
+    h.record_observations(_stops(TODAY, "BNSF_BN1200_V1_A", [0, 60]))
+    h.maintain()                                  # auto-vacuum on, as on a database a few weeks old
+    holds = []
+    lock = h._lock
+
+    class CountingLock:
+        def __enter__(self):
+            lock.acquire()
+            holds.append(1)
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    h._lock = CountingLock()  # type: ignore[assignment]
+    before = h._db.execute("PRAGMA page_count").fetchone()[0]
+    assert h.prune(now=NOW) == 60
+    assert len(holds) > 60 // 7                   # one write-lock hold per slice, not one for everything
+    assert h._db.execute("PRAGMA freelist_count").fetchone()[0] == 0
+    assert h._db.execute("PRAGMA page_count").fetchone()[0] <= before
+    assert {r["service_date"] for r in h.export_observations(0, 2**40, 10**6)[1]} == {TODAY.isoformat()}
+    assert len(h.train("BNSF", "1200", 365, now=NOW)) == 11
+
+
 def test_today_is_summed_up_again_as_it_goes(tmp_path):
     h = _history(tmp_path)
     h.record_observations(_stops(TODAY, "BNSF_BN1200_V1_A", [0, 60]))
