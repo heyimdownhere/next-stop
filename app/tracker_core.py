@@ -33,6 +33,12 @@ log = logging.getLogger(__name__)
 # Metra's schedule zip is a few MB; refuse anything absurd.
 MAX_DOWNLOAD = 200 * 1024 * 1024
 
+# Service alerts change a few times a day, so they're asked for every 3 minutes
+# instead of with every 30 s poll of the trip and position feeds. Between
+# fetches the last alerts keep being served. A failed fetch is retried on the
+# next poll.
+ALERTS_INTERVAL = 180
+
 
 class TrackerCore:
     def __init__(self, settings: Settings):
@@ -58,6 +64,8 @@ class TrackerCore:
         # Monotonic time of the last realtime poll. Metra allows at most one
         # request per feed every 30 seconds; refresh_realtime enforces it.
         self._last_rt_poll: float | None = None
+        # Monotonic time of the last successful alerts fetch (see ALERTS_INTERVAL).
+        self._last_alerts_fetch: float | None = None
         # trip_id -> GPS-based estimate for trains with a position but no trip update.
         self._gps: dict[str, dict] = {}
         # Which way each vehicle is actually travelling, worked out from its own
@@ -287,10 +295,12 @@ class TrackerCore:
         return msg
 
     async def refresh_realtime(self) -> bool:
-        """Poll Metra's three realtime feeds once. Returns False if skipped.
+        """Poll Metra's realtime feeds once. Returns False if skipped.
 
         This is the only place realtime requests are made, and it refuses to run
         more often than REALTIME_INTERVAL (minimum 30 s), whoever calls it.
+        Positions and trip updates are fetched every time; alerts only every
+        ALERTS_INTERVAL (the last ones are kept and served meanwhile).
         Web/API requests never trigger a poll; they read the cached snapshot.
         """
         mono = time.monotonic()
@@ -299,9 +309,12 @@ class TrackerCore:
             return False
         self._last_rt_poll = mono
         self.rt_polls += 1
-        positions, updates, alerts = await asyncio.gather(
-            *(self._fetch_feed(f) for f in rtp.FEEDS)
-        )
+        want_alerts = self._last_alerts_fetch is None or mono - self._last_alerts_fetch >= ALERTS_INTERVAL
+        feeds = [f for f in rtp.FEEDS if f != "alerts" or want_alerts]
+        got = dict(zip(feeds, await asyncio.gather(*(self._fetch_feed(f) for f in feeds))))
+        positions, updates, alerts = got.get("positions"), got.get("tripupdates"), got.get("alerts")
+        if alerts is not None:
+            self._last_alerts_fetch = mono
         # Reading the feeds and working out every train's state is a few tens of
         # milliseconds of pure Python: done in a worker thread, so requests
         # aren't held up meanwhile.
