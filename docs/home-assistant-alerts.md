@@ -112,7 +112,7 @@ Metra counts under 6 minutes late as on time, and the app colors 1–5 minutes a
 
 ### /api/commute: the same trains, with a status shortcut
 
-`/api/commute?from=peterson&to=otc&limit=3` returns the same trains as `/api/next?station=peterson&to=otc`, under `trips` instead of `trains`. It also has `next_status`: the `status` of the first train that isn't cancelled. That makes a handy sensor state to trigger on. `limit` is 1–20, default 3.
+`/api/commute?from=peterson&to=otc&limit=3` returns the same trains as `/api/next?station=peterson&to=otc`, under `trips` instead of `trains`. It also has `next_status`: the `status` of the first train that isn't cancelled. That makes a handy sensor state to trigger on. `limit` is 1–20, default 3. Leave out `from` and `to` (`/api/commute?limit=3`) and it follows your commute like `/api/now` does, in this same shape (404 when there's no commute trip, e.g. at the weekend).
 
 ### /api/now: the trip for right now
 

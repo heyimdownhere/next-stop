@@ -39,7 +39,7 @@ Over the first days and weeks:
 ## 3. Home Assistant
 
 - [ ] Find your phone's notify service (`notify.mobile_app_…`).
-- [ ] Use `http://<server-ip>:<port>/api/now` as the sensor resource. It returns the right trip for the time of day, so no stations are hard-coded. (`docs/home-assistant.yaml` has a working example using `/api/commute`; swap the URL.)
+- [ ] Use `http://<server-ip>:<port>/api/commute?limit=3` as the sensor resource. With no stations it returns the right trip for the time of day, so none are hard-coded. (`/api/now` picks the same leg but returns the board, which the sensor in `docs/home-assistant.yaml` can't read; the example now uses `/api/commute` without stations.)
 - [ ] Add it to the Home Assistant config as a package; check how `configuration.yaml` is organized first.
 - [ ] Set the notification time and weekdays. Run it manually once to test.
 

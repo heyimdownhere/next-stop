@@ -336,13 +336,26 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
     @r.get("/commute", response_model=Commute, response_model_exclude_unset=True, response_model_by_alias=True)
     def commute_trains(
         response: Response,
-        from_: str = Query(..., alias="from", min_length=1, description="Origin station id or name"),
-        to: str = Query(..., min_length=1, description="Destination station id or name"),
+        from_: str | None = Query(None, alias="from", min_length=1, description="Origin station id or name"),
+        to: str | None = Query(None, min_length=1, description="Destination station id or name"),
         limit: int = Query(3, ge=1, le=20),
     ):
-        """Next trains from one station to another. Designed for Home Assistant's REST sensor."""
+        """Next trains from one station to another. Designed for Home Assistant's REST sensor.
+
+        Without `from` and `to`: your commute leg of the moment (home -> work
+        before the switch time on workdays, work -> home after), as /now picks
+        it, so nothing is hard-coded in Home Assistant. 404 when there's no
+        commute trip right now (no work station set, or not a workday)."""
         need_schedule()
         response.headers.update(NO_STORE)
+        if from_ is None and to is None:
+            leg = commute.profile()["leg"] or {}
+            if not leg.get("from") or not leg.get("to"):
+                raise HTTPException(404, "No commute trip right now: set home and work (and workdays) in the app, "
+                                         "or pass from and to")
+            from_, to = leg["from"], leg["to"]
+        elif from_ is None or to is None:
+            raise HTTPException(422, "Give both from and to, or neither (your commute)")
         try:
             from_id, to_id = tracker.find_station(from_, partial=True), tracker.find_destination(to, partial=True)
             if from_id == to_id:

@@ -1056,3 +1056,19 @@ def test_trains_skipping_the_station_are_listed_crossed_out_only_when_asked(trac
     # The limit counts trains that stop: a skipped one after the last of them isn't listed.
     rows = tracker.departures("A", limit=1, now=NOW, include_skipped=True)["departures"]
     assert [r["trip_id"] for r in rows] == ["t-0800", "u-0815"]
+
+
+def test_commute_without_stations_follows_the_commute(tracker, tmp_path, monkeypatch):
+    """Home Assistant's sensor can ask /api/commute with no stations: it gets
+    the leg of the moment, in the same shape as with them."""
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch)
+    assert c.get("/api/commute").status_code == 404                 # no commute set yet
+    assert c.get("/api/commute", params={"from": "A"}).status_code == 422
+    c.put("/api/settings", json={"home_station": "A", "work_station": "C", "switch_time": "23:59",
+                                 "work_days": [0, 1, 2, 3, 4, 5, 6]})
+    r = c.get("/api/commute")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    leg = main.profile()["leg"]
+    assert (body["from"]["id"], body["to"]["id"]) == (leg["from"], leg["to"])
+    assert set(body) >= {"message", "next_status", "trips"}

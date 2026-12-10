@@ -336,7 +336,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 
 ## Home Assistant: morning train notification
 
-`GET /api/now` returns the right board for the time of day (home → work in the morning on workdays, work → home after the switch time), so nothing is hard-coded in Home Assistant. `GET /api/commute?from=<station>&to=<station>&limit=3` gives a specific trip. Both include departure and arrival times, minutes until, status (`on time`, `5 min late`, `about 3 min late` for GPS estimates, `cancelled`, `scheduled`), delay reason, and a ready-to-send `message`, for example:
+`GET /api/commute?limit=3` (no stations) gives your commute leg of the moment (home → work in the morning on workdays, work → home after the switch time), so nothing is hard-coded in Home Assistant; `GET /api/commute?from=<station>&to=<station>&limit=3` gives a specific trip. (`GET /api/now` picks the leg the same way but returns the app's board, a different shape.) Both include departure and arrival times, minutes until, status (`on time`, `5 min late`, `about 3 min late` for GPS estimates, `cancelled`, `scheduled`), delay reason, and a ready-to-send `message`, for example:
 
 > Naperville → Chicago Union Station: 7:12 AM (on time), 7:30 AM (8 min late: Weather), 7:45 AM (scheduled)
 
