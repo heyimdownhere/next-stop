@@ -170,3 +170,45 @@ def test_static_files_are_compressed_off_the_event_loop_once(tmp_path, monkeypat
         assert r.headers["content-encoding"] == "gzip" and r.text == "let x = 1;\n" * 5000
     assert threads == ["_compress"]   # compressed once, in a worker thread
     assert gzip.decompress(files._gz[str(tmp_path / "big.js")][1]) == r.content
+
+
+def _row(sched, pred, cancelled=False, stop="A"):
+    return ("2026-12-10", "t1", stop, "L1", "Central", 1, sched, pred,
+            None if pred is None else pred - sched, cancelled, None)
+
+
+def _poll(tracker, rows, now):  # noqa: F811
+    changed = tracker._changed_rows(rows, now)
+    tracker._note_recorded(rows, changed, now)
+    return changed
+
+
+def test_small_moves_far_from_departure_are_not_rewritten(tracker):  # noqa: F811
+    now = 1_800_000_000
+    far = now + 3600
+    assert _poll(tracker, [_row(far, far + 120)], now)                  # new: written
+    assert not _poll(tracker, [_row(far, far + 140)], now + 30)         # 20 s: not yet
+    assert not _poll(tracker, [_row(far, far + 170)], now + 60)         # 50 s from what's stored
+    assert _poll(tracker, [_row(far, far + 185)], now + 90)             # 65 s: written
+    assert _poll(tracker, [_row(far, far + 185, cancelled=True)], now + 120)   # status: always
+    assert not _poll(tracker, [_row(far, far + 190, cancelled=True)], now + 150)
+    assert _poll(tracker, [_row(far, far + 195, cancelled=True)], now + 120 + tracker.OBS_REFRESH)
+    assert _poll(tracker, [_row(far, None, cancelled=True)], now + 900)          # no time any more
+
+
+def test_the_last_prediction_before_departure_is_always_written(tracker, tmp_path):  # noqa: F811
+    h = History(tmp_path / "h.db", 30)
+    h.open()
+    now = 1_800_000_000
+    sched = now + 3600
+    pred, polls, writes = sched, 0, 0
+    while pred >= now - 120:            # rows stop once the train has left
+        rows = [_row(sched, pred), _row(sched + 900, pred + 900, stop="B")]
+        changed = _poll(tracker, rows, now)
+        h.record_observations(changed)
+        polls, writes, last = polls + 1, writes + len(changed), pred
+        pred += 7                       # Metra nudges the prediction every poll
+        now += 30
+    stored = {r["stop_id"]: r for r in h.export_observations(0, 2**40, 100)[1]}
+    assert stored["A"]["predicted"] == last and stored["A"]["delay"] == last - sched
+    assert writes < polls * 2 * 0.7, (writes, polls)   # far fewer rows written than polled

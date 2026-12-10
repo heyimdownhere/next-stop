@@ -77,9 +77,10 @@ class TrackerCore:
         # _move_anchor: vehicle key -> (lat, lon, timestamp) it last moved from.
         self._courses: dict[str, float] = {}
         self._move_anchor: dict[str, tuple[float, float, int]] = {}
-        # What was last written to history for each (day, trip, stop), so a
-        # prediction that hasn't changed isn't written again every 30 s.
-        self._recorded: dict[tuple, tuple] = {}
+        # What was last written to history for each (day, trip, stop), and when,
+        # so a prediction that hasn't changed (much) isn't written again every
+        # 30 s. See _changed_rows.
+        self._recorded: dict[tuple, tuple[tuple, float]] = {}
         self.rt_polls = 0
 
     # ---- the schedule in use -----------------------------------------------
@@ -331,8 +332,11 @@ class TrackerCore:
         rows = await asyncio.to_thread(self._apply_feeds, positions, updates, alerts)
         if self.history.available:
             try:
-                await asyncio.to_thread(self.history.record_observations, self._changed_rows(rows))
-                self._recorded = {r[:3]: r[3:] for r in rows}
+                if updates is not None:  # a failed fetch keeps what was recorded
+                    now = time.time()
+                    changed = self._changed_rows(rows, now)
+                    await asyncio.to_thread(self.history.record_observations, changed)
+                    self._note_recorded(rows, changed, now)
                 if alerts is not None:
                     await asyncio.to_thread(self.history.record_alerts, self.rt.alerts)
             except Exception:
@@ -386,11 +390,47 @@ class TrackerCore:
             self._move_anchor.pop(gone, None)
             self._courses.pop(gone, None)
 
-    def _changed_rows(self, rows: list[tuple]) -> list[tuple]:
-        """The rows that differ from what was last written. Most predictions
-        don't change between two polls, and writing them again only wears the disk."""
+    # Metra re-works its predictions every poll, so most of a train's later stops
+    # move by a few seconds each time. A prediction more than OBS_NEAR away from
+    # the train's time at the stop is only written again once it has moved
+    # OBS_MIN_CHANGE from what was written (or OBS_REFRESH after it was).
+    # Closer in, every change is written, so the last value before the train
+    # leaves (what the on-time stats use) is exactly as before.
+    OBS_NEAR = 20 * 60
+    OBS_MIN_CHANGE = 60
+    OBS_REFRESH = 600
+
+    def _changed_rows(self, rows: list[tuple], now: float | None = None) -> list[tuple]:
+        """The rows worth writing: new ones, and ones that differ from what was
+        last written (see OBS_NEAR). Writing unchanged rows only wears the disk."""
+        now = time.time() if now is None else now
         recorded = self._recorded
-        return [r for r in rows if recorded.get(r[:3]) != r[3:]]
+        out = []
+        for r in rows:
+            last = recorded.get(r[:3])
+            if last is None or self._worth_writing(r[3:], last[0], now - last[1], now):
+                out.append(r)
+        return out
+
+    def _worth_writing(self, new: tuple, old: tuple, age: float, now: float) -> bool:
+        # new/old: (route, headsign, seq, scheduled, predicted, delay, cancelled, reason)
+        if new == old:
+            return False
+        if new[:4] != old[:4] or new[6:] != old[6:] or age >= self.OBS_REFRESH:
+            return True
+        pred, before = new[4], old[4]
+        if pred is None or before is None or min(pred, new[3]) - now < self.OBS_NEAR:
+            return True
+        return abs(pred - before) >= self.OBS_MIN_CHANGE
+
+    def _note_recorded(self, rows: list[tuple], written: list[tuple], now: float) -> None:
+        """Remember what is in the database for this poll's rows (others are
+        dropped: they've left the feed or departed)."""
+        keep = {r[:3] for r in rows}
+        recorded = {k: v for k, v in self._recorded.items() if k in keep}
+        for r in written:
+            recorded[r[:3]] = (r[3:], now)
+        self._recorded = recorded
 
     def _observation_rows(self, now: float) -> list[tuple]:
         """Current predictions for every upcoming stop of every realtime trip."""
