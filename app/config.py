@@ -161,6 +161,10 @@ class Settings:
     stop_alerts: bool = True
     ntfy_url: str = "https://ntfy.sh"
     ntfy_token: str | None = None
+    # Or through Home Assistant's notify services (the companion app), when both
+    # are set. Each device then picks its own notify.mobile_app_... service.
+    home_assistant_url: str | None = None
+    home_assistant_token: str | None = None
     warnings: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -200,6 +204,8 @@ class Settings:
             f"  STOP_ALERTS           {'on' if self.stop_alerts else 'off'}",
             f"  NTFY_URL              {self.ntfy_url}",
             f"  NTFY_TOKEN            {mask(self.ntfy_token, 'not set')}",
+            f"  HOME_ASSISTANT_URL    {self.home_assistant_url or '(not set: stop alerts go through ntfy)'}",
+            f"  HOME_ASSISTANT_TOKEN  {mask(self.home_assistant_token, 'not set')}",
             f"  EXPORT_MAX_ROWS       {self.export_max_rows}",
             f"  LOG_LEVEL             {self.log_level}",
         ]
@@ -236,6 +242,14 @@ def load_settings() -> Settings:
     if not ntfy_url.lower().startswith(("http://", "https://")):
         warnings.append(f"NTFY_URL={ntfy_url!r} should start with https://; using https://ntfy.sh")
         ntfy_url = "https://ntfy.sh"
+    ha_url = (_str_env("HOME_ASSISTANT_URL") or "").rstrip("/") or None
+    if ha_url and not ha_url.lower().startswith(("http://", "https://")):
+        warnings.append(f"HOME_ASSISTANT_URL={ha_url!r} should start with http:// or https://; not using Home Assistant")
+        ha_url = None
+    ha_token = read_secret("HOME_ASSISTANT_TOKEN", warnings, "stop alerts go through ntfy") if ha_url else None
+    if ha_url and not ha_token:
+        warnings.append("HOME_ASSISTANT_URL is set but HOME_ASSISTANT_TOKEN isn't (a long-lived access token from "
+                        "your Home Assistant profile); stop alerts go through ntfy")
     level = (_str_env("LOG_LEVEL", "INFO") or "INFO").upper()
     if level not in VALID_LOG_LEVELS:
         warnings.append(f"LOG_LEVEL={level!r} is not one of {', '.join(VALID_LOG_LEVELS)}; using INFO")
@@ -282,5 +296,7 @@ def load_settings() -> Settings:
         stop_alerts=_bool_env("STOP_ALERTS", True, warnings),
         ntfy_url=ntfy_url,
         ntfy_token=read_secret("NTFY_TOKEN", warnings, "sending to ntfy without a token"),
+        home_assistant_url=ha_url,
+        home_assistant_token=ha_token,
         warnings=tuple(warnings),
     )

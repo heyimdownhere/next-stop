@@ -1081,6 +1081,8 @@ body.sys-cta .lt-full { display: none; }
 .sa-topic { display: flex; gap: 8px; }
 .sa-topic input { flex: 1; min-width: 0; font: inherit; font-family: ui-monospace, monospace; font-size: 13px; padding: 8px 10px;
   border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); }
+.sa-topic select { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 8px 10px;
+  border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); color-scheme: dark light; }
 a.secondary-btn { display: inline-block; text-decoration: none; }
 .sa-sub .hint { font-size: 12px; color: var(--muted); margin: 0; }
 .sa-sub a:not(.secondary-btn) { color: var(--accent); font-size: 13px; margin-left: 6px; }

@@ -339,7 +339,12 @@
         <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>
       </div>
       <div id="stop-alerts-form" hidden>
-        <div class="sa-sub">
+        <div class="sa-sub" id="sa-ha" hidden>
+          <p class="small">Alerts arrive through <b>Home Assistant</b>'s companion app. Pick this phone:</p>
+          <div class="sa-topic"><select id="sa-ha-service" aria-label="This device's Home Assistant notify service"><option value="">Loading…</option></select></div>
+          <p class="hint" id="sa-ha-note">Phones show as <code>mobile_app_…</code>: Home Assistant's notify service for each phone with the companion app.</p>
+        </div>
+        <div class="sa-sub" id="sa-ntfy">
           <p class="small"><b>1.</b> Install the free <b>ntfy</b> app on this phone. <b>2.</b> Subscribe to this device's own topic:</p>
           <div class="sa-topic"><input type="text" id="sa-topic" readonly aria-label="This device's ntfy topic"><button type="button" id="sa-copy" class="secondary-btn">Copy</button></div>
           <p class="small"><a id="sa-app-link" class="secondary-btn" href="#">Subscribe in the ntfy app</a> <a id="sa-web-link" href="#" target="_blank" rel="noopener">or open it in the browser</a></p>
@@ -368,7 +373,7 @@
         </fieldset>
         <fieldset class="seg-field" id="sa-commute">
           <legend>Commute</legend>
-          <p class="hint">Uses your home and work stations and workdays (Settings → Home and work). Same ntfy topic.</p>
+          <p class="hint">Uses your home and work stations and workdays (Settings → Home and work). Sent the same way as stop alerts.</p>
           <div class="sa-leave">
             <span>Leave-now, mornings: first train from home at or after</span>
             <input type="time" id="sa-leave-am" aria-label="Morning: earliest train from home">

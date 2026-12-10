@@ -135,10 +135,11 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 - **Just this stop**: **Change** on an alert line of a train's sheet sets which alerts, how many stops or minutes, and delay updates for that alert only. **Use my usual settings** undoes it.
 - **CTA 'L'**: the 🔔 works on a running CTA train's sheet too, with the same alerts. The server follows the run through Train Tracker every 30 seconds. "Arrived" comes when Train Tracker shows the train approaching your station. A CTA delay update means the train is now due at your stop 5+ min later (or sooner) than when you set the alert, since CTA gives no timetable delay. A train that isn't running yet (from the timetable) can't have an alert.
 - Setup: each device gets its **own** ntfy topic automatically, a long random name nobody can guess. On a phone, open ⚙ Settings → Stop alerts, tap **Subscribe in the ntfy app** (or copy the topic into it), then **Send a test alert**. The app tells devices apart by a fingerprint of the device (hardware, screen, browser, language, time zone), worked out once and kept in its browser storage. Clearing the site's data usually gives the same fingerprint, so the device keeps its topic. Two identical phones set up the same way (same model, browser, language and settings) can come out the same; they would then count as one device and share its topic and alerts. A different browser on the same phone counts as another device. **New topic** in the same card replaces a topic you shared by mistake.
+- **Through Home Assistant instead**: set `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` (a long-lived access token) and every alert goes through Home Assistant's notify service for each phone, so the companion app shows it and no ntfy app is needed. In ⚙ Settings → Stop alerts each device picks its own service from Home Assistant's list (phones show as `mobile_app_…`), then **Send a test alert**. On Android, alerts about your stop are sent as high priority so they arrive while the phone is dozing, on a "Next Stop" notification channel you can tune in Android's settings.
 
 ### Commute notifications
 
-In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy topic. They use the home and work stations and workdays from Settings → Home and work.
+In ⚙ Settings → Stop alerts → Commute, per device, sent the same way as stop alerts (ntfy, or Home Assistant). They use the home and work stations and workdays from Settings → Home and work.
 
 - **Leave now**: set the earliest train you aim for from home in the morning (and from work in the evening) and how many minutes the walk to the station takes. On workdays, "Leave by 7:04 for the 7:12" comes 5 minutes before you need to go. The time follows the train's live departure, so a late train means a later "leave by" ("running 5 min late: it leaves about 7:17"). If that train is cancelled, you're told about the next one, and that the first is cancelled. Clear the time to turn it off.
 - **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
@@ -313,6 +314,8 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `STOP_ALERTS` | `true` | Stop alerts through ntfy (see "Stop alerts"). `false` turns them off. |
 | `NTFY_URL` | `https://ntfy.sh` | Your own ntfy server, if you run one. |
 | `NTFY_TOKEN` | *(empty)* | ntfy access token, for a server or topic that needs one. Or `NTFY_TOKEN_FILE`. |
+| `HOME_ASSISTANT_URL` | *(empty)* | Send stop alerts through Home Assistant instead of ntfy, e.g. `http://192.168.1.10:8123` (needs the token too). See "Stop alerts". |
+| `HOME_ASSISTANT_TOKEN` | *(empty)* | A Home Assistant long-lived access token (your profile → Security). Or `HOME_ASSISTANT_TOKEN_FILE`. |
 | `PUID` / `PGID` | `99` / `100` | User and group the app runs as inside the container (see "Security"). |
 | `EXPORT_MAX_ROWS` | `250000` | Most rows one CSV export returns (1,000–5,000,000). See "Exports". |
 | `MAP_DOWNLOAD` | `true` | Download the self-hosted map (see "The map"). `false` skips it. |

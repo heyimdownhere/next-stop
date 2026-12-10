@@ -2069,6 +2069,10 @@
     if (!sa.configured) return;
     $("stop-alerts-to").textContent = sa.sends_to;
     $("sa-device").textContent = deviceId().slice(0, 11);
+    const viaHa = sa.channel === "homeassistant";
+    $("sa-ha").hidden = !viaHa;
+    $("sa-ntfy").hidden = viaHa;
+    if (viaHa) fillHaServices(sa.ha_service);
     const sub = sa.subscribe || {};
     $("sa-topic").value = sub.topic || "";
     $("sa-app-link").href = sub.app_url || "#";
@@ -2145,6 +2149,32 @@
     if (!confirm("Give this device a new topic? The old one stops getting alerts, so you'll need to subscribe again in ntfy.")) return;
     const data = await stopAlertRequest("POST", "/api/stop-alerts/new-topic");
     if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("New topic made. Subscribe to it in ntfy."); }
+  });
+  // Home Assistant: which notify service is this phone. The list is asked for once per visit.
+  let haServices = null;
+  async function fillHaServices(current) {
+    const sel = $("sa-ha-service");
+    if (haServices === null) {
+      haServices = [];
+      try {
+        const r = await fetch("/api/stop-alerts/notify-services", { cache: "no-store", headers: deviceHeaders() });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+        haServices = data.services || [];
+        $("sa-ha-note").textContent = "Phones show as mobile_app_…: Home Assistant's notify service for each phone with the companion app.";
+      } catch (e) {
+        haServices = null;  // ask again next time
+        $("sa-ha-note").textContent = `Couldn't get the list from Home Assistant (${e.message}).`;
+      }
+    }
+    const names = [...new Set([...(haServices || []), ...(current ? [current] : [])])];
+    sel.innerHTML = `<option value="">${names.length ? "Choose this phone…" : "None found"}</option>`
+      + names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.value = current || "";
+  }
+  $("sa-ha-service").addEventListener("change", async (e) => {
+    const data = await stopAlertRequest("PUT", "/api/stop-alerts/notify-service", { service: e.target.value || null });
+    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast(e.target.value ? "Saved. Send a test to check it." : "Cleared."); }
   });
   $("sa-test").addEventListener("click", async () => {
     if (await stopAlertRequest("POST", "/api/stop-alerts/test")) toast("Test sent. Check your phone.");

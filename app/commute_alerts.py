@@ -172,7 +172,7 @@ class CommuteAlerts:
             for key, title, message in self.leave_due(device, p, now) + self.line_news(device, p, now):
                 urgent = key.startswith("leave:") or key.startswith("cancel:")
                 try:
-                    await notifier.send(device.topic, title, message,
+                    await notifier.send(self.alerts.address(device), title, message,
                                         tags=("runner",) if key.startswith("leave:") else ("warning",), urgent=urgent)
                 except Exception as exc:  # noqa: BLE001  (not marked sent: tried again next check)
                     log.warning("Commute notification not sent: %s", str(exc) or exc.__class__.__name__)
