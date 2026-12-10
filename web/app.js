@@ -210,8 +210,12 @@
     return `<div class="popup"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}</div>`;
   }
 
-  const mapView = MetraMap.create({
+  // Made (and MapLibre downloaded) only once the map is about to be seen: see lazyMap in map.js.
+  const mapView = MetraMap.lazy({
     container: $("map"),
+    dataCredit: () => (CTA.active() ? "Data: CTA" : "Data: Metra"),
+    // The map exists now: fetch its trains (skipped until then).
+    onCreate: () => refreshTrains(),
     onStationClick: (id) => (CTA.active() ? CTA.selectStation(id, { pan: false }) : selectStation(id, { pan: false })),
     popupHtml: (t) => (t.system === "cta" ? CTA.popup(t) : trainPopup(t)),
     onLineFocus: (rid) => {
@@ -370,6 +374,7 @@
   async function refreshTrains() {
     if (CTA.active()) return CTA.refreshTrains();
     if (mapHidden()) return;  // timetable only: no train positions needed
+    if (!mapView.created) return;  // not on screen yet: its trains are fetched when it is (onCreate)
     let data;
     const dest = mapTripDest();
     updateClear();
@@ -1159,6 +1164,8 @@
   let lastBoardKey = null;
   let quietBoard = false;
   function renderBoard() {
+    // The board is on screen: from now on the map loads when it nears the screen.
+    if (state.departures || CTA.active()) mapView.observe();
     if (CTA.active()) return CTA.render();
     renderBoardInner();
     const d = state.departures;
@@ -1663,7 +1670,7 @@
     const wasHidden = document.body.classList.contains("no-map");
     document.body.classList.toggle("no-map", mapHidden());
     document.body.classList.toggle("map-only", state.tab === "map");
-    if (state.tab === "map") { if ($("map-head").hidden) { renderMapHead(); showEl($("map-head")); requestAnimationFrame(measureMapOverlays); } }
+    if (state.tab === "map") { mapView.start(); if ($("map-head").hidden) { renderMapHead(); showEl($("map-head")); requestAnimationFrame(measureMapOverlays); } }
     else {
       $("map-head").hidden = true;
       if (mapView.lineFocus) mapView.setLineFocus(null, { fit: false });
@@ -2497,6 +2504,7 @@
     refreshTrains();
     refreshAlerts();
     CTA.start();
+    setTimeout(mapView.observe, 4000);  // in case no board comes (e.g. no station yet)
 
     // Poll only while the app is on screen: a hidden tab or locked phone
     // uses no data. Coming back refreshes immediately.

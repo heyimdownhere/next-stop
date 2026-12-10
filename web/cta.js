@@ -119,6 +119,7 @@
   }
   async function refreshTrains() {
     if (!st.active || host.tab() === "timetable") return;
+    if (!host.mapView.created) return;  // the map isn't made yet; it asks once it is
     let d;
     try { d = await host.api("/api/cta/trains"); } catch (e) { console.warn(e); return; }
     st.trains = d;

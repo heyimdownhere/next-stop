@@ -9,7 +9,8 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+  <!-- The map's library loads only when the map is about to be seen (web/map.js, lazyMap). -->
+  <link id="maplibre-css" rel="x-lazy-stylesheet" href="vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
   <script>
     // Apply saved theme before first paint to avoid a flash.
@@ -469,8 +470,8 @@
 
   <!-- MapLibre is an ES module (sets window.maplibregl); the rest are deferred so they
        run after it, in this order. -->
-  <script type="module" src="vendor/maplibre/global.mjs"></script>
-  <script defer src="vendor/protomaps/basemaps.js"></script>
+  <script id="maplibre-js" type="x-lazy" src="vendor/maplibre/global.mjs"></script>
+  <script id="basemaps-js" type="x-lazy" src="vendor/protomaps/basemaps.js"></script>
   <script defer src="map.js"></script>
   <script defer src="cta.js"></script>
   <script defer src="schedule.js"></script>

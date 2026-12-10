@@ -71,7 +71,7 @@
 
   function isLight() { return document.documentElement.dataset.theme === "light"; }
 
-  function createMap({ container, onStationClick, popupHtml, onTrainSelect, onLineFocus }) {
+  function createMap({ container, onStationClick, popupHtml, onTrainSelect, onLineFocus, dataCredit }) {
     const settings = loadSettings();
     const save = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -121,7 +121,7 @@
       pitchWithRotate: true,
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-left");
-    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: "Data: Metra" }), "bottom-right");
+    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: dataCredit ? dataCredit() : "Data: Metra" }), "bottom-right");
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false }, trackUserLocation: false }), "top-left");
 
     let markReady;
@@ -802,5 +802,113 @@
     };
   }
 
-  window.MetraMap = { create: createMap };
+  // ---- lazy start -----------------------------------------------------------
+  // MapLibre is big (about 300 KB compressed, and a long task to start), and on a phone
+  // the map sits below the board or on its own tab. index.html only names its files
+  // (<script type="x-lazy">, <link rel="x-lazy-stylesheet">, so the server still
+  // versions their addresses); they load when the map is about to be seen.
+  let libs = null;
+  function loadLibs() {
+    if (libs) return libs;
+    const url = (el) => new URL(el.getAttribute("src") || el.getAttribute("href"), document.baseURI).href;
+    const css = document.getElementById("maplibre-css");
+    const cssLoaded = !css || css.rel === "stylesheet" ? null : new Promise((ok) => {
+      css.addEventListener("load", ok, { once: true });
+      css.addEventListener("error", ok, { once: true });  // the map still works without it
+      css.rel = "stylesheet";
+    });
+    const script = (el) => new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = url(el);
+      s.onload = ok;
+      s.onerror = () => fail(new Error(`Couldn't load ${s.src}`));
+      document.head.appendChild(s);
+    });
+    const ml = document.getElementById("maplibre-js"), bm = document.getElementById("basemaps-js");
+    libs = Promise.all([
+      cssLoaded,
+      window.maplibregl || !ml ? null : import(url(ml)),
+      window.basemaps || !bm ? null : script(bm),
+    ]).catch((e) => { libs = null; throw e; });
+    return libs;
+  }
+
+  /** Same interface as createMap's result, but the map is only made (and MapLibre only
+   * downloaded) once the container comes near the screen, or start() is called.
+   * Until then, calls that set what the map shows are kept (the last of each kind) and
+   * replayed on the new map; the rest do nothing. opts.onCreate runs once it exists.
+   * Nothing happens until observe() (or start()) is called. */
+  function lazyMap(opts) {
+    let real = null, starting = null, lastTrains = null, io = null;
+    const pending = new Map();  // kind -> [method, args]
+    const keep = (kind, method, args) => pending.set(kind, [method, args]);
+    const pend = (kind) => pending.get(kind);
+
+    function start() {
+      if (real || starting) return starting || Promise.resolve();
+      starting = loadLibs().then(async () => {
+        if (io) io.disconnect();
+        real = createMap(opts);
+        // What the map shows first, then where it looks.
+        for (const kind of ["status", "lines", "stations", "places", "trains", "camera", "focus"]) {
+          const p = pend(kind);
+          if (p) { pending.delete(kind); await real[p[0]](...p[1]); }
+        }
+        // Calls made while the map was being set up went straight to it.
+        const sel = pend("select");
+        pending.clear();
+        if (opts.onCreate) await opts.onCreate();
+        if (sel && !real.selectedTrip) real.selectTrip(...sel[1]);
+      }).catch((e) => { starting = null; console.warn(e); });
+      return starting;
+    }
+
+    // Watch for the map nearing the screen. Called once the board has been drawn: before
+    // that the page is short, and the map would look "near" on every phone.
+    function observe() {
+      if (io || real || starting) return;
+      if (!("IntersectionObserver" in window)) { start(); return; }
+      io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) start();
+      }, { rootMargin: "200px" });
+      requestAnimationFrame(() => io.observe(opts.container));
+    }
+
+    const call = (method, kind, ret) => (...args) => {
+      if (real) return real[method](...args);
+      keep(kind, method, args);
+      return ret;
+    };
+    const noop = (method) => (...args) => (real ? real[method](...args) : undefined);
+    return {
+      start,
+      observe,
+      get created() { return !!real; },
+      get map() { return real && real.map; },
+      setMapStatus: call("setMapStatus", "status"),
+      setLines: call("setLines", "lines", Promise.resolve()),
+      setStations: call("setStations", "stations", Promise.resolve()),
+      setPlaces: call("setPlaces", "places", Promise.resolve()),
+      updateTrains(data) { if (real) return real.updateTrains(data); lastTrains = data; keep("trains", "updateTrains", [data]); },
+      fitPlaces: call("fitPlaces", "camera", true),
+      fitLines: call("fitLines", "camera"),
+      flyTo: call("flyTo", "camera"),
+      selectTrip: call("selectTrip", "select", true),
+      clearSelection(notify) { if (real) return real.clearSelection(notify); pending.delete("select"); },
+      setLineFocus(rid, o) {
+        if (real) return real.setLineFocus(rid, o);
+        if (rid) keep("focus", "setLineFocus", [rid, o]); else pending.delete("focus");
+      },
+      get lineFocus() { return real ? real.lineFocus : (pend("focus") ? pend("focus")[1][0] : null); },
+      get selectedTrip() { return real ? real.selectedTrip : (pend("select") ? pend("select")[1][0] : null); },
+      get lastTrains() { return real ? real.lastTrains : lastTrains; },
+      resize: noop("resize"),
+      keepFramed: noop("keepFramed"),
+      closePopups: noop("closePopups"),
+      refreshPopups: noop("refreshPopups"),
+      onThemeChange: noop("onThemeChange"),
+    };
+  }
+
+  window.MetraMap = { create: createMap, lazy: lazyMap };
 })();
