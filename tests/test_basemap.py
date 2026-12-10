@@ -179,3 +179,16 @@ def test_index_links_are_versioned_and_cached():
         assert r.status_code == 200
         assert "immutable" in r.headers["cache-control"]
     assert c.get("/app.js").headers["cache-control"] == "no-cache"
+
+
+
+def test_the_page_is_revalidated_with_its_etag():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    page = c.get("/", headers={"Accept-Encoding": "gzip"})
+    assert page.headers["content-encoding"] == "gzip" and "content-security-policy" in page.headers
+    again = c.get("/", headers={"If-None-Match": page.headers["etag"]})
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == page.headers["etag"] and "content-security-policy" in again.headers
+    assert c.get("/index.html", headers={"Accept-Encoding": "identity"}).text == page.text

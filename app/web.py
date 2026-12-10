@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -115,15 +115,18 @@ def content_security_policy(page: str) -> str:
 
 class IndexPage:
     """index.html with versioned asset links and its security policy, rebuilt
-    only when a file changes."""
+    only when a file changes. It has an ETag, so opening the app again gets an
+    empty 304 while nothing changed, and is gzipped once per version."""
 
     def __init__(self, web_dir: Path = WEB_DIR):
         self.dir = web_dir
         self._key: tuple | None = None
         self._body = b""
+        self._gz: bytes | None = None
+        self._etag = ""
         self._csp = ""
 
-    def response(self) -> Response:
+    def response(self, request: Request | None = None) -> Response:
         page_path = self.dir / "index.html"
         page = page_path.read_text()
         files = [page_path] + [self.dir / m.group("path") for m in ASSET_REF.finditer(page)]
@@ -142,9 +145,19 @@ class IndexPage:
                     return f'{m.group("attr")}="vendor/{v.group("lib")}@{lib}/{v.group("rest")}"'
                 digest = hashlib.sha1(f.read_bytes()).hexdigest()[:10]
                 return f'{m.group("attr")}="{m.group("path")}?v={digest}"'
-            self._body, self._csp, self._key = ASSET_REF.sub(stamp, page).encode(), content_security_policy(page), key
-        return Response(self._body, media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "no-cache", "Content-Security-Policy": self._csp})
+            body = ASSET_REF.sub(stamp, page).encode()
+            self._body, self._gz, self._csp, self._key = body, None, content_security_policy(page), key
+            self._etag = 'W/"' + hashlib.sha1(body).hexdigest()[:20] + '"'
+        headers = {"Cache-Control": "no-cache", "Content-Security-Policy": self._csp, "ETag": self._etag}
+        if request is not None:
+            if self._etag in [t.strip() for t in request.headers.get("if-none-match", "").split(",")]:
+                return Response(status_code=304, headers=headers)
+            if "gzip" in request.headers.get("accept-encoding", ""):
+                if self._gz is None:
+                    self._gz = gzip.compress(self._body, 9, mtime=0)
+                return Response(self._gz, media_type="text/html; charset=utf-8",
+                                headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+        return Response(self._body, media_type="text/html; charset=utf-8", headers=headers)
 
 
 # Text files worth compressing. Each is compressed once (at the best level) and

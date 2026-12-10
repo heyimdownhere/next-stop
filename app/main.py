@@ -220,8 +220,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     @app.get("/index.html", include_in_schema=False)
-    def index():
-        return page.response()
+    def index(request: Request):
+        return page.response(request)
 
     app.mount("/", WebFiles(directory=WEB_DIR), name="web")
     return app
