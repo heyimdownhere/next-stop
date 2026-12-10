@@ -62,7 +62,7 @@ Over the first days and weeks:
 
 - [x] Offline app shell (service worker, `web/sw.js`): opens instantly even with no signal and shows the last board, marked **Offline** with the time it was saved. Needs the https address (browsers only allow service workers there). Check on your phone: open it once on https, turn on flight mode, open it again.
 
-- [ ] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door.
+- [x] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door. Also a clock, your lines' alerts, the screen kept on, and it follows the commute leg at the switch time. Check it on the real tablet.
 - [ ] A small history page with charts (per-train on-time trend, worst days).
 - [ ] Store train positions in history too (currently predictions, cancellations and alerts only).
 - [x] Update GitHub Actions versions to clear the "Node.js 20 is deprecated" warning.

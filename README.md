@@ -170,6 +170,10 @@ In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy t
 - Trains that stop updating for 3+ minutes, or still carry a trip that has ended, are hidden from the map.
 - The status pill checks the age of Metra's data itself ("Live · 4 min old" when Metra falls behind) and falls back to the schedule if the feed fails.
 
+### Wall display
+
+Open `/?kiosk` (e.g. `http://<server>:8080/?kiosk`) on a tablet by the door: only the board for the commute leg of the moment (home → work in the morning, work → home after the switch time, flipping over by itself), in large type, with a clock, your lines' alerts across the top, and no map, boxes or buttons. It keeps the screen on while it's showing (where the browser allows it, usually on https) and uses the device's own trains-on-the-board count and theme. Set the commute from the normal app first.
+
 ### Your commute and settings (⚙)
 
 - **Your commute** (shared by every device, saved on the server): home, work, the time it switches to trains home, and workdays. On workdays the app opens on home → work before the switch time and work → home after. Other days open on the home board. A first visit shows a **Set up your commute** card.

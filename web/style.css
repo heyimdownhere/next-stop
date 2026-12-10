@@ -1119,3 +1119,19 @@ body.sys-cta .find { display: none; }
 .sa-leave { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 14px; }
 .sa-leave input[type=number] { width: 4em; }
 .ts-alert-btns { display: inline-flex; gap: 14px; }
+
+/* ---- wall display (/?kiosk): the commute board only, in large type, for a tablet by the door ---- */
+.kiosk-clock { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
+html.kiosk .tabs, html.kiosk .find, html.kiosk .picker, html.kiosk .tt-head, html.kiosk .map-wrap,
+html.kiosk #bell-btn, html.kiosk #view-btn, html.kiosk #theme-toggle, html.kiosk .sys-switch,
+html.kiosk .board-actions button, html.kiosk .board-swap, html.kiosk .setup-card, html.kiosk .lt-view-toggle { display: none !important; }
+html.kiosk body { user-select: none; }
+html.kiosk .layout { grid-template-columns: minmax(0, 1fr); }
+html.kiosk .panel { border-right: 0; width: 100%; max-width: none; margin: 0 auto; }
+html.kiosk body, html.kiosk .layout { background: var(--panel); }
+/* Bigger the bigger the screen, but five trains still fit on it. */
+@media (min-width: 600px) { html.kiosk .board { zoom: 1.35; } html.kiosk .topbar { zoom: 1.2; } }
+@media (min-width: 900px) and (min-height: 700px) { html.kiosk .board { zoom: 1.6; } html.kiosk .topbar { zoom: 1.3; } }
+@media (min-width: 1200px) and (min-height: 1000px) { html.kiosk .board { zoom: 2; } }
+@media (min-width: 1800px) and (min-height: 1200px) { html.kiosk .board { zoom: 2.5; } }
+html.kiosk .dep, html.kiosk .dep[data-trip] { cursor: default; }

@@ -244,3 +244,19 @@ def test_the_service_worker_is_rechecked_on_every_open_and_may_only_fetch_from_h
     # The page shows when a saved (offline) board was saved.
     assert 'id="offline-note"' in (WEB_DIR / "index.html").read_text()
     assert 'register("/sw.js")' in (WEB_DIR / "app.js").read_text()
+
+
+def test_the_wall_display_address_serves_the_app_with_its_first_paint_script_allowed(tmp_path):
+    """/?kiosk is the same page; the small script that switches it to large type
+    before the first paint must be allowed by the page's policy (by its hash)."""
+    import base64
+    import hashlib
+    import re
+    c = TestClient(_app(tmp_path, allowed_hosts=("*",)))
+    r = c.get("/?kiosk")
+    assert r.status_code == 200
+    script = re.search(r"<script>(.*?)</script>", r.text, re.DOTALL).group(1)
+    assert "kiosk" in script
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert f"'sha256-{digest}'" in r.headers["content-security-policy"]
+    assert 'id="kiosk-clock"' in r.text

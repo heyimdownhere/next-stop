@@ -22,6 +22,9 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  // Wall display (/?kiosk, set up in index.html): the board for the commute
+  // leg of the moment, in large type, with no map, boxes or buttons.
+  const KIOSK = document.documentElement.classList.contains("kiosk");
 
   // ---------- motion: one set of helpers so everything moves the same way ----------
   const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -955,7 +958,8 @@
       $("board-title").textContent = "Choose a station";
       $("board-list").innerHTML = "";
       $("board-notice").hidden = true;
-      showEmpty("Search for a station above, tap one on the map, or use To home / To work.");
+      showEmpty(KIOSK ? "No commute set yet. Open the app without ?kiosk, set your home (and work) station, then reload this page."
+        : "Search for a station above, tap one on the map, or use To home / To work.");
       updateHomeUi();
       return;
     }
@@ -1639,8 +1643,10 @@
   let pickersOpen = false;  // "Change" shows hidden pickers for a moment
 
   // ---------- tabs: next trains + map / today's timetable ----------
-  state.tab = ["timetable", "map"].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "live";
-  const mapHidden = () => state.tab === "timetable";
+  state.tab = !KIOSK && ["timetable", "map"].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : "live";
+  const mapHidden = () => state.tab === "timetable" || KIOSK;
+  // The wall display shows your lines' alerts across the top (it has no bell to tap). Not saved.
+  if (KIOSK) Object.assign(view, { alerts: "banner", alertLines: "mine", pickers: "hide" });
   const COUNT_PRESETS = ["3", "5", "8", "10"];
   const clampCount = (v) => Math.min(50, Math.max(1, parseInt(v, 10) || 5));
   const boardCount = () => clampCount(view.count);
@@ -1700,8 +1706,8 @@
     tabBar.style.setProperty("--tab-i", String(Math.max(0, tabs.findIndex((b) => b.dataset.tab === state.tab))));
     tabBar.style.setProperty("--tab-n", String(tabs.length));
     const wasMapOnly = document.body.classList.contains("map-only");
-    $("board-list").hidden = mapHidden();
-    $("tt").hidden = !mapHidden();
+    $("board-list").hidden = state.tab === "timetable";
+    $("tt").hidden = state.tab !== "timetable";
     const wasHidden = document.body.classList.contains("no-map");
     document.body.classList.toggle("no-map", mapHidden());
     document.body.classList.toggle("map-only", state.tab === "map");
@@ -2477,7 +2483,8 @@
     const changed = JSON.stringify(p.leg) !== JSON.stringify(state.home.leg);
     state.home = p;
     if (CTA.active()) return;  // Metra's commute; applied when you switch back
-    if (changed && wasOnLeg && p.leg) goToLeg();  // follow the commute only if you were on it
+    // Follow the commute only if you were on it (the wall display always does).
+    if (changed && (wasOnLeg || KIOSK) && p.leg) goToLeg();
     else updateHomeUi();
   }
 
@@ -2592,6 +2599,19 @@
       refreshAlerts();
     },
   });
+  // Wall display: a big clock, and the screen kept on while it's showing.
+  if (KIOSK) {
+    const clock = $("kiosk-clock");
+    clock.hidden = false;
+    const tickClock = () => { clock.textContent = fmtTime(serverNow()); };
+    tickClock();
+    setInterval(tickClock, 5000);
+    const keepAwake = () => {
+      if (document.visibilityState === "visible" && navigator.wakeLock) navigator.wakeLock.request("screen").catch(() => {});
+    };
+    keepAwake();
+    document.addEventListener("visibilitychange", keepAwake);
+  }
   applyView();
   boot().catch((e) => { console.error(e); showEmpty("Something went wrong loading the app. Reload to retry."); });
 })();
