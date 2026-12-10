@@ -28,10 +28,10 @@
   --text: #121820;
   --muted: #5d6877;
   --accent: #0b6bd3;
-  --live: #11883f;
+  --live: #0d7a37;  /* 4.9:1 on the cards (#11883f was 4.1) */
   --sched: #5d6877;
   --late: #c9301f;
-  --minor: #a86a00;
+  --minor: #946000;  /* 4.5:1+ on the cards (#a86a00 was 4.0) */
   --early: #0b6bd3;
   --warn-bg: #fff4d6;
   --warn-border: #e0b44a;
@@ -77,9 +77,18 @@ button { font: inherit; color: inherit; }
   border: 1px solid var(--border); background: var(--panel-2); white-space: nowrap;
 }
 .pill::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--sched); vertical-align: 1px; }
-.pill.live::before { background: var(--live); box-shadow: 0 0 0 0 var(--live); animation: pulse 2s infinite; }
-.pill.warn::before { background: var(--warn-border); animation: none; box-shadow: none; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(46, 204, 113, .6); } 70% { box-shadow: 0 0 0 7px rgba(46, 204, 113, 0); } 100% { box-shadow: 0 0 0 0 rgba(46, 204, 113, 0); } }
+.pill.live::before { background: var(--live); }
+.pill.warn::before { background: var(--warn-border); }
+/* The live dot's pulse: a second dot that grows and fades. Only transform and opacity
+   change, so the compositor runs it and an idle board doesn't repaint every frame. */
+.pill.live { position: relative; }
+.pill.live::after {
+  content: ""; position: absolute; left: 10px; top: 50%; width: 8px; height: 8px; margin-top: -4px;
+  border-radius: 50%; background: var(--live); opacity: 0; pointer-events: none;
+  animation: pulse 2s ease-out infinite;
+}
+.pill.warn::after { content: none; }
+@keyframes pulse { 0% { transform: scale(1); opacity: .6; } 70%, 100% { transform: scale(2.75); opacity: 0; } }
 
 /* ---- alerts ---- */
 .alerts { background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); color: var(--warn-text); }
@@ -142,7 +151,7 @@ button { font: inherit; color: inherit; }
 .dep .final b { color: var(--text); font-weight: 600; }
 .dep s.was { color: var(--muted); text-decoration: line-through; margin-right: 1px; }
 .home-tag { font-size: 11px; font-weight: 700; color: var(--accent); margin-left: 6px; vertical-align: middle; white-space: nowrap; display: inline-block; }
-.picker .optional { text-transform: none; letter-spacing: 0; opacity: .8; }
+.picker .optional { text-transform: none; letter-spacing: 0; }
 .swap-btn {
   width: 26px; height: 26px; border-radius: 50%; flex: none;
   border: 1px solid var(--border); background: var(--panel); cursor: pointer; display: grid; place-items: center;
@@ -373,14 +382,16 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
 [data-theme="dark"] .place-home .place-label b { color: #6aa5ff; }
 [data-theme="dark"] .place-work .place-label b { color: #ffb84d; }
 .place-ring {
-  width: 30px; height: 30px; border-radius: 50%; border: 4px solid var(--accent);
+  position: relative; width: 30px; height: 30px; border-radius: 50%; border: 4px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+/* Pulse: a halo behind the ring that grows and fades (transform/opacity only, see .pill.live). */
+.place-ring::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%; z-index: -1; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 55%, transparent); opacity: 0;
   animation: place-pulse 2s ease-out infinite;
 }
-@keyframes place-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
-  100% { box-shadow: 0 0 0 14px transparent; }
-}
+@keyframes place-pulse { from { transform: scale(1); opacity: 1; } to { transform: scale(1.93); opacity: 0; } }
 .commute-ctl svg { width: 16px; height: 16px; fill: currentColor; }
 [data-theme="dark"] .commute-ctl svg { fill: #fff; }
 
@@ -406,7 +417,8 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
   border-radius: 9px; background: var(--muted); color: #fff; font-size: 11px; font-weight: 700;
   display: grid; place-items: center; line-height: 1; border: 2px solid var(--panel);
 }
-.bell-badge.mine { background: #e5484d; }
+.bell-badge.mine { background: #d12f35; }  /* white on it: 5:1 */
+.bell-badge.dot { min-width: 0; width: 10px; height: 10px; padding: 0; top: -1px; right: -1px; border-width: 2px; }
 .bell-panel {
   position: fixed; z-index: 1100; top: calc(max(10px, env(safe-area-inset-top)) + 46px); right: 12px;
   width: min(420px, calc(100vw - 24px)); max-height: 70vh; overflow: auto;
@@ -431,11 +443,11 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
 }
 
 /* ---- schedule changes ---- */
-.badge.schedchg { color: #b26a00; }
+.badge.schedchg { color: #945700; }  /* 4.8:1 on the amber strip (#b26a00 was 3.5) */
 .badge.stn { color: var(--accent); }
 [data-theme="dark"] .badge.schedchg { color: #ffb84d; }
 .badge.extra { color: var(--accent); }
-.reason.schedchg { color: #b26a00; }
+.reason.schedchg { color: #945700; }
 [data-theme="dark"] .reason.schedchg { color: #ffb84d; }
 .board-notice {
   width: 100%; display: flex; align-items: center; gap: 0; text-align: left; touch-action: pan-y; user-select: none;
@@ -461,7 +473,11 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
   border-color: var(--accent); border-left-color: var(--line, var(--accent));
   box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel-2));
 }
-.dep[data-trip]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dep[data-trip]:focus-visible, .dep:has(> .dep-hit:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The row's button covers the whole row (see depHit in app.js); the row draws the focus ring. */
+.dep { position: relative; }
+.dep-hit { position: absolute; inset: 0; z-index: 1; margin: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: inherit; }
+.dep-hit:focus-visible { outline: none; }
 .train-marker.selected { z-index: 5 !important; }
 .train-marker.selected .train-dot { transform: scale(1.35); box-shadow: 0 0 0 4px var(--accent), 0 0 0 7px color-mix(in srgb, var(--accent) 35%, transparent); }
 .popup-board { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
@@ -677,6 +693,8 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 /* Respect "reduce motion" on the phone/computer. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+  /* Endless pulses would loop every frame at .01ms: switch them off instead. */
+  .pill.live::after, .place-ring::after { animation: none !important; opacity: 0; }
 }
 
 .station-list li.disabled { cursor: not-allowed; opacity: .5; }
@@ -691,7 +709,8 @@ html.theme-anim, html.theme-anim *, html.theme-anim *::before, html.theme-anim *
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 /* Metra data statement (license): always present, deliberately tiny and quiet. */
-.data-line { font-size: 9px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); opacity: .75; margin: 10px 2px 0; }
+/* 11px and full colour so it can be read (it wraps rather than being cut short). */
+.data-line { font-size: 11px; line-height: 1.35; color: var(--muted); margin: 10px 2px 0; }
 .data-line[hidden], .map-data[hidden] { display: none; }
 .map-data {
   position: absolute; left: 6px; bottom: 3px; z-index: 400; max-width: calc(100% - 120px); pointer-events: none;
@@ -1090,18 +1109,14 @@ a.secondary-btn { display: inline-block; text-decoration: none; }
 .sa-list li.muted { font-size: 13px; }
 #sa-device { white-space: nowrap; }
 
-/* find my train: the button under the tabs, and what it found */
-.find { margin: 10px 0 4px; display: flex; flex-direction: column; gap: 8px; }
-body.sys-cta .find { display: none; }
-.find-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 14px;
-  border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
-  font: inherit; font-weight: 700; font-size: 14px; cursor: pointer;
-}
-.find-btn svg { width: 18px; height: 18px; fill: var(--accent); flex: none; }
-.find-btn[aria-busy="true"] svg { animation: find-pulse 1.1s ease-in-out infinite; }
+/* find my train: a chip next to Home / Work, and what it found under the board title (Metra only) */
+body.sys-cta .find-chip, body.sys-cta .find-out { display: none; }
+.find-chip svg { fill: var(--accent); }
+.find-chip[aria-busy="true"] { border-color: var(--accent); }
+.find-out { margin: 0 0 8px; }
+.find-btn[aria-busy="true"] svg, .find-chip[aria-busy="true"] svg { animation: find-pulse 1.1s ease-in-out infinite; }
 @keyframes find-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .find-btn[aria-busy="true"] svg { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .find-chip[aria-busy="true"] svg { animation: none; } }
 .find-out { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: 10px 12px; font-size: 14px; display: flex; flex-direction: column; gap: 8px; }
 .find-out[hidden] { display: none; }
 .find-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
@@ -1123,6 +1138,34 @@ body.sys-cta .find { display: none; }
 .sa-leave input[type=number] { width: 4em; }
 .ts-alert-btns { display: inline-flex; gap: 14px; }
 
+/* ---- tap targets: at least 44 px to a finger, without changing how anything looks ----
+   An invisible ::before reaches past the button's edges; the button is what gets the tap. */
+.icon-btn, .swap-btn, .home-btn, .sys-switch button { position: relative; }
+.icon-btn::before, .swap-btn::before, .home-btn::before, .sys-switch button::before {
+  content: ""; position: absolute; inset: var(--hit, 0); border-radius: inherit;
+}
+.icon-btn { --hit: -4px; }                     /* 36 px -> 44 */
+.swap-btn { --hit: -9px; }                     /* 26 px -> 44 */
+.home-btn { --hit: -10px -3px; }               /* ~24 px tall chips -> 44 */
+.sys-switch button { --hit: -8px 0; }          /* ~28 px -> 44 */
+@media (max-width: 430px) { .icon-btn { --hit: -5px; } }  /* 34 px -> 44 */
+/* The strip's ✕: a bigger box around the same glyph, pulled back so the strip keeps its height. */
+.bn-x { padding: 12px 12px 12px 14px; margin: -12px -10px -12px 0; min-width: 44px; }
+
+/* ---- map footer: the data statement gets its own line under the map's corner credit ----
+   (on a phone the expanded credit used to sit on top of it) */
+.map-data { right: 6px; max-width: none; white-space: normal; font-size: 10px; opacity: 1; }
+.map-wrap .maplibregl-ctrl-bottom-right, .map-wrap .maplibregl-ctrl-bottom-left { bottom: 14px; }
+.map-note { bottom: 46px; }
+.line-card { bottom: 18px; }
+/* The find chip is just its pin (its name is for screen readers; the title and the panel
+   under the title say the rest), so Home / Work and Metra's update time keep their room. */
+.find-chip { padding-left: 8px; padding-right: 8px; }
+.find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.board-actions .home-btn { min-height: 25px; }  /* icon-only chips as tall as the others */
+/* Nothing may widen the page sideways (on a 320 px phone the invisible tap areas at the
+   right edge, and the top bar itself, reached a few px past the screen). */
+html, body { overflow-x: clip; }
 /* ---- wall display (/?kiosk): the commute board only, in large type, for a tablet by the door ---- */
 .kiosk-clock { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .3px; }
 html.kiosk .tabs, html.kiosk .find, html.kiosk .picker, html.kiosk .tt-head, html.kiosk .map-wrap,

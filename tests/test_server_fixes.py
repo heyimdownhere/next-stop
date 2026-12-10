@@ -417,11 +417,12 @@ def test_unchanged_predictions_are_not_written_again(tracker, tmp_path):  # noqa
     now = datetime(2026, 11, 9, 7, 50, tzinfo=TZ).timestamp()
     for _ in range(3):
         rows = tracker._observation_rows(now)
-        h.record_observations(tracker._changed_rows(rows))
-        tracker._recorded = {r[:3]: r[3:] for r in rows}
+        changed = tracker._changed_rows(rows, now)
+        h.record_observations(changed)
+        tracker._note_recorded(rows, changed, now)
     assert written[0] > 0 and written[1:] == [0, 0]
     _apply(tracker, [_tu("t-0800", [("A", 900)])])                   # the prediction changes
-    assert len(tracker._changed_rows(tracker._observation_rows(now))) > 0
+    assert len(tracker._changed_rows(tracker._observation_rows(now), now)) > 0
     h.close()
 
 

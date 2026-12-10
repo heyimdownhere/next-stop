@@ -19,7 +19,7 @@ from .config import Settings
 from .tracker import AmbiguousStation, SameStation, Tracker, WrongDirection, normalize_direction
 from .identity import current_user
 from .user_settings import UserSettings
-from .util import NO_STORE, csv_response, json_response as _json
+from .util import NO_STORE, csv_response, hhmm_in, json_response as _json
 
 log = logging.getLogger("metra")
 
@@ -453,7 +453,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
             "station": station,
             "days": days,
             "departures": tracker.history.station_reliability(
-                stop_ids, days, lambda ts: datetime.fromtimestamp(ts, tz).strftime("%H:%M")
+                stop_ids, days, hhmm_in(tz)
             ),
         })
 

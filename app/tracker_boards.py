@@ -16,7 +16,7 @@ from .tracker_helpers import (
     BOARD_HISTORY_DAYS, BOARD_HISTORY_MIN_OBS, DEPARTURE_LOOKBACK_SECONDS, SameStation, WrongDirection, _status, is_schedule_change,
 )
 from .tracker_map import MapQueries
-from .util import StaticJson
+from .util import StaticJson, hhmm_in
 
 log = logging.getLogger(__name__)
 
@@ -294,7 +294,7 @@ class BoardQueries(MapQueries):
         tz = self.static.tz
         try:
             return self.history.departure_stats(
-                stop_ids, BOARD_HISTORY_DAYS, lambda ts: datetime.fromtimestamp(ts, tz).strftime("%H:%M")
+                stop_ids, BOARD_HISTORY_DAYS, hhmm_in(tz)
             )
         except Exception:
             log.exception("Reading departure history failed")
@@ -305,7 +305,7 @@ class BoardQueries(MapQueries):
         if not stats or not row.get("scheduled"):
             return None
         tz = self.static.tz
-        hhmm = datetime.fromtimestamp(row["scheduled"], tz).strftime("%H:%M")
+        hhmm = hhmm_in(tz)(row["scheduled"])
         service_date = self.static.local_date(base + 12 * 3600).isoformat()
         h = stats.get((row["route_id"], hhmm, row["destination"], day_type(service_date)))
         if not h or h["observations"] < BOARD_HISTORY_MIN_OBS:

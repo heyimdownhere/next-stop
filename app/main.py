@@ -58,6 +58,12 @@ async def _map_loop(basemap: BaseMap):
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # The HTTP client logs every request at INFO: several lines a minute of
+    # "HTTP Request: GET ..." for the feed polls. Failures are logged by the app.
+    # LOG_LEVEL=DEBUG still shows them.
+    if logging.getLogger().getEffectiveLevel() > logging.DEBUG:
+        for name in ("httpx2", "httpcore2", "httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
     install_redaction()
 
     tracker = Tracker(settings)

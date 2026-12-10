@@ -148,6 +148,11 @@ ON CONFLICT (alert_id, header) DO UPDATE SET
     last_seen   = excluded.last_seen
 """
 
+# An alert still in the feed has its last_seen moved forward at most this often
+# (seconds), unless its text changes. alerts() works in whole days, so a
+# last_seen up to this old changes nothing it returns.
+ALERT_REFRESH = 600
+
 # Metra counts a train as on time if it is less than 6 minutes late.
 ON_TIME_SECONDS = 6 * 60
 
@@ -213,6 +218,8 @@ class History(SqliteStore):
         self._stats_cache = TTLCache(300)   # COUNT(*) scans the table, which grows all year
         self._dep_cache = TTLCache(900)     # board stats per station
         self._days_cache = TTLCache(600)    # the history page's day-by-day numbers
+        # (alert_id, header) -> (what was written, when), for record_alerts.
+        self._alerts_written: dict[tuple, tuple] = {}
 
     def _migrate(self, db: sqlite3.Connection, version: int) -> None:
         db.executescript(SCHEMA)
@@ -230,16 +237,31 @@ class History(SqliteStore):
         ]
         self._write_many(UPSERT_OBS, params)
 
-    def record_alerts(self, alerts) -> None:
+    def record_alerts(self, alerts, now: float | None = None) -> int:
+        """Log the alerts in a fetch. A row is only written again when its text
+        changed or its last_seen is ALERT_REFRESH old: the same alerts come back
+        on every fetch, and rewriting them all each time only wears the disk.
+        Returns how many rows were written."""
         if not self._db or not alerts:
-            return
-        now = int(time.time())
-        params = [
-            (a.id, a.header or a.description[:200], a.description, a.url, a.cause, a.effect,
-             json.dumps(a.route_ids), now, now)
-            for a in alerts
-        ]
-        self._write_many(UPSERT_ALERT, params)  # one commit for the whole poll
+            return 0
+        now = int(time.time() if now is None else now)
+        params, written = [], {}
+        for a in alerts:
+            row = (a.id, a.header or a.description[:200], a.description, a.url, a.cause, a.effect,
+                   json.dumps(a.route_ids))
+            key, content = row[:2], row[2:]
+            last = self._alerts_written.get(key)
+            if last and last[0] == content and now - last[1] < ALERT_REFRESH:
+                continue
+            params.append((*row, now, now))
+            written[key] = (content, now)
+        if params:
+            self._write_many(UPSERT_ALERT, params)  # one commit for the whole fetch
+            self._alerts_written.update(written)   # only once it's really stored
+        if len(self._alerts_written) > 2000:  # forget alerts that ended long ago
+            self._alerts_written = {k: v for k, v in self._alerts_written.items()
+                                    if now - v[1] < 2 * ALERT_REFRESH}
+        return len(params)
 
     def summarize(self, now: float | None = None) -> int:
         """Sum up each service day not yet summed up, from its stop rows, into
@@ -343,10 +365,12 @@ class History(SqliteStore):
         return {key: _summarize(g) for key, g in groups.items()}
 
     def station_reliability(self, stop_ids: list[str], days: int, hhmm_fn) -> list[dict]:
-        """On-time stats for every scheduled departure seen at a station."""
+        """On-time stats for every scheduled departure seen at a station. Shares
+        departure_stats' cache: the answer is worked out from every row of
+        `days` days, and a few minutes old changes nothing."""
         out = [
             {"route_id": route, "scheduled_time": hhmm, "destination": headsign, "day_type": dt, **stats}
-            for (route, hhmm, headsign, dt), stats in self._grouped_stats(stop_ids, days, hhmm_fn).items()
+            for (route, hhmm, headsign, dt), stats in self.departure_stats(stop_ids, days, hhmm_fn).items()
         ]
         out.sort(key=lambda x: (x["day_type"], x["scheduled_time"], x["route_id"] or ""))
         return out
