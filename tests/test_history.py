@@ -120,6 +120,40 @@ def test_days_and_worst_days(tmp_path):
     assert sum(d["trains"] for d in h.days(30, None, now=NOW)) == 7 * 7
 
 
+def test_day_numbers_from_sql_match_counting_them_one_by_one(tmp_path):
+    """days() sums up in SQLite; it must give what counting each train in Python gives,
+    with cancelled trains, early trains and missing delays mixed in."""
+    import random
+    rng = random.Random(7)
+    h = _history(tmp_path)
+    rows = []
+    for back in range(10):
+        d = (TODAY - timedelta(days=back)).isoformat()
+        for n in range(rng.randint(0, 30)):
+            end = rng.choice([None, -120, 0, 200, 359, 360, 361, 900, 3000])
+            worst = rng.choice([None, -60, 0, 400, 1200]) if end is not None else None
+            rows.append((d, f"BNSF_BN{1000 + n}_V1_A", "BNSF", str(1000 + n), "Aurora", 0, 5, 0, worst, end,
+                         1 if rng.random() < 0.15 else 0))
+    h._write_many("INSERT INTO train_days VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+    def by_hand(day_rows):
+        ran = [r for r in day_rows if not r[10]]
+        late = [max(r[9] or 0, 0) for r in ran]
+        on_time = sum(1 for x in late if x < 360)
+        return {"trains": len(day_rows), "on_time": on_time,
+                "on_time_pct": round(100 * on_time / len(ran), 1) if ran else None,
+                "late": len(ran) - on_time, "cancelled": len(day_rows) - len(ran),
+                "avg_delay_min": round(sum(late) / len(late) / 60, 1) if late else None,
+                "worst_delay_min": round(max((max(r[8] or 0, 0) for r in ran), default=0) / 60, 1)}
+
+    got = h.days(30, ["BNSF"], now=NOW)
+    want = sorted({r[0] for r in rows})
+    assert [d["service_date"] for d in got] == want
+    for d in got:
+        assert {k: v for k, v in d.items() if k not in ("service_date", "day_type")} == \
+            by_hand([r for r in rows if r[0] == d["service_date"]])
+
+
 def test_history_page_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     main, c = _app_with_fixture(tracker, tmp_path, monkeypatch)
     assert c.get("/api/history/days").status_code == 404          # no history without a Metra key

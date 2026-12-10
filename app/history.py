@@ -172,20 +172,32 @@ def _summarize(g: dict) -> dict:
     }
 
 
-def _day_stats(rows: list[dict]) -> dict:
-    """On-time numbers for a set of train_days rows. A train is on time if it
-    reached its last stop under 6 minutes late (Metra's own measure)."""
-    ran = [r for r in rows if not r["cancelled"]]
-    late = [max(r["end_delay"] or 0, 0) for r in ran]
-    on_time = sum(1 for d in late if d < ON_TIME_SECONDS)
+# On-time numbers per service day, summed up by SQLite (a year of train_days is
+# ~200,000 rows: no need to bring them all into Python). A train is on time if it
+# reached its last stop under 6 minutes late (Metra's own measure); delays under
+# zero (early) count as 0.
+DAY_STATS = f"""
+SELECT service_date,
+       COUNT(*) AS trains,
+       SUM(cancelled != 0) AS cancelled,
+       SUM(cancelled = 0 AND MAX(COALESCE(end_delay, 0), 0) < {ON_TIME_SECONDS}) AS on_time,
+       SUM(CASE WHEN cancelled = 0 THEN MAX(COALESCE(end_delay, 0), 0) ELSE 0 END) AS delay_sum,
+       MAX(CASE WHEN cancelled = 0 THEN MAX(COALESCE(max_delay, 0), 0) END) AS worst
+FROM train_days WHERE {{where}} GROUP BY service_date ORDER BY service_date
+"""
+
+
+def _day_stats(r: dict) -> dict:
+    """A DAY_STATS row -> the numbers the history page shows for that day."""
+    ran = r["trains"] - r["cancelled"]
     return {
-        "trains": len(rows),
-        "on_time": on_time,
-        "on_time_pct": round(100 * on_time / len(ran), 1) if ran else None,
-        "late": len(ran) - on_time,
-        "cancelled": len(rows) - len(ran),
-        "avg_delay_min": round(sum(late) / len(late) / 60, 1) if late else None,
-        "worst_delay_min": round(max((max(r["max_delay"] or 0, 0) for r in ran), default=0) / 60, 1),
+        "trains": r["trains"],
+        "on_time": r["on_time"],
+        "on_time_pct": round(100 * r["on_time"] / ran, 1) if ran else None,
+        "late": ran - r["on_time"],
+        "cancelled": r["cancelled"],
+        "avg_delay_min": round(r["delay_sum"] / ran / 60, 1) if ran else None,
+        "worst_delay_min": round((r["worst"] or 0) / 60, 1),
     }
 
 
@@ -361,11 +373,8 @@ class History(SqliteStore):
         if routes:
             where += f" AND route_id IN ({','.join('?' * len(routes))})"
             params += routes
-        by_day: dict[str, list[dict]] = {}
-        for r in self._query(f"SELECT service_date, end_delay, max_delay, cancelled FROM train_days WHERE {where}",
-                             tuple(params)):
-            by_day.setdefault(r["service_date"], []).append(r)
-        out = [{"service_date": d, "day_type": day_type(d), **_day_stats(rows)} for d, rows in sorted(by_day.items())]
+        out = [{"service_date": r["service_date"], "day_type": day_type(r["service_date"]), **_day_stats(r)}
+               for r in self._query(DAY_STATS.format(where=where), tuple(params))]
         return self._days_cache.put(key, out)
 
     def train(self, route_id: str, train: str, days: int, now: float | None = None) -> list[dict]:
