@@ -379,6 +379,32 @@ def test_station_and_line_lists_are_built_once_and_revalidated(tracker, tmp_path
     assert builds == [1, 1]
 
 
+def test_static_json_is_gzipped_once_not_per_download(monkeypatch):
+    """The line shapes (~200 KB) go out compressed from a copy made once, and the
+    app's GZipMiddleware doesn't compress them again."""
+    import gzip
+    from fastapi.testclient import TestClient
+    from starlette.applications import Starlette
+    from starlette.middleware.gzip import GZipMiddleware
+    from starlette.routing import Route
+    from app.util import StaticJson
+    big = StaticJson({"features": [{"id": i, "coordinates": [[-87.6 - i / 1e4, 41.8]] * 5} for i in range(300)]})
+    app = Starlette(routes=[Route("/lines", lambda request: big.response(request))])
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)   # as in main.py
+    c = TestClient(app)
+    calls = []
+    real = gzip.compress
+    monkeypatch.setattr(gzip, "compress", lambda *a, **k: calls.append(1) or real(*a, **k))
+    plain = c.get("/lines", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and len(plain.content) > 1024
+    for _ in range(3):
+        r = c.get("/lines", headers={"Accept-Encoding": "gzip"})
+        assert r.headers["content-encoding"] == "gzip" and r.headers["vary"] == "Accept-Encoding"
+        assert r.json() == plain.json() and r.headers["etag"] == plain.headers["etag"]
+    assert len(calls) == 1
+    assert c.get("/lines", headers={"Accept-Encoding": "gzip", "If-None-Match": plain.headers["etag"]}).status_code == 304
+
+
 def test_unchanged_predictions_are_not_written_again(tracker, tmp_path):  # noqa: F811
     from tests.test_tracker import _apply, _tu
     h = History(tmp_path / "h.db", 30)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gzip
 import hashlib
 import io
 import logging
@@ -276,19 +277,28 @@ def json_response(data: Any, status: int = 200, headers: dict | None = None) -> 
 class StaticJson:
     """A JSON answer that only changes when the schedule does.
 
-    It is turned into bytes once. Browsers keep it and ask "still the same?"
-    with its ETag; the answer is then an empty 304 instead of the whole body.
+    It is turned into bytes once, and gzip-compressed once (the first time a
+    browser that takes gzip asks), not again on every download: the line
+    shapes are 170-220 KB. Browsers keep it and ask "still the same?" with its
+    ETag; the answer is then an empty 304 instead of the whole body.
     """
 
     def __init__(self, data: Any, headers: dict | None = None):
         self.body = orjson.dumps(data, option=orjson.OPT_NON_STR_KEYS)
         self.etag = 'W/"' + hashlib.sha1(self.body).hexdigest()[:20] + '"'
         self.headers = {"Cache-Control": "no-cache", "ETag": self.etag, **(headers or {})}
+        self._gz: bytes | None = None
 
     def response(self, request: Request) -> Response:
         asked = request.headers.get("if-none-match", "")
         if self.etag in [t.strip() for t in asked.split(",")]:
             return Response(status_code=304, headers=self.headers)
+        if len(self.body) >= 1024 and "gzip" in request.headers.get("accept-encoding", ""):
+            if self._gz is None:
+                self._gz = gzip.compress(self.body, 9, mtime=0)
+            # Already compressed: GZipMiddleware leaves it alone.
+            return Response(self._gz, media_type="application/json",
+                            headers={**self.headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
         return Response(self.body, media_type="application/json", headers=self.headers)
 
 
