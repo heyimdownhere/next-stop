@@ -15,7 +15,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, Response
@@ -28,6 +28,7 @@ from .cta import CtaTracker
 from .cta_api import make_router as make_cta_router
 from .metra_api import MetraCommute, make_router as make_metra_router
 from .find_train import make_router as make_find_router
+from .identity import AccessVerifier, Identity, current_user
 from .stop_alerts import StopAlerts, make_notifier, make_router as make_stop_alerts_router
 from .systems import System
 from .tracker import Tracker
@@ -117,9 +118,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(AdminToken, token=settings.admin_token)
     if settings.client_requests_per_minute:
         app.add_middleware(ClientLimit, per_minute=settings.client_requests_per_minute)
+    # Who is asking (accounts through Cloudflare Access), before the spam limit
+    # so that counts per account.
+    verifier = (AccessVerifier(settings.access_team or "", settings.access_aud or "")
+                if settings.access_enabled else None)
+    app.add_middleware(Identity, hosts=settings.access_hosts, verifier=verifier, owner_email=settings.owner_email)
     app.add_middleware(SecurityHeaders)
     # The health check inside the container asks for 127.0.0.1, which is always allowed.
-    app.add_middleware(HostCheck, allowed=settings.allowed_hosts)
+    app.add_middleware(HostCheck, allowed=settings.allowed_hosts, access=settings.access_hosts)
+
+    @app.get("/api/me")
+    def me(request: Request):
+        """Who you are signed in as. `account`: "owner" (this server's owner,
+        and anyone opening it on the home network or Tailscale) or "user" (a
+        signed-in account with its own settings and alerts). `sign_out`: where
+        to go to sign out, when signed in through Cloudflare Access."""
+        state = request.scope.get("state") or {}
+        via_access = bool(state.get("via_access"))
+        return json_response({
+            "account": "user" if current_user.get() else "owner",
+            "email": state.get("email"),
+            "sign_out": "/cdn-cgi/access/logout" if via_access else None,
+        })
 
     # ---- health and the systems list --------------------------------------------------
     @app.get("/healthz", include_in_schema=False)

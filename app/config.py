@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -167,7 +168,19 @@ class Settings:
     # are set. Each device then picks its own notify.mobile_app_... service.
     home_assistant_url: str | None = None
     home_assistant_token: str | None = None
+    # Accounts through Cloudflare Access (see README "Sign-in with Cloudflare
+    # Access"). Requests for ACCESS_HOSTS must carry Access's signed token; each
+    # email gets its own settings and alerts. Requests by any other name (the
+    # LAN, Tailscale) are the owner's, as before.
+    access_team: str | None = None    # e.g. "yourteam.cloudflareaccess.com"
+    access_aud: str | None = None     # the Access application's AUD tag
+    access_hosts: tuple[str, ...] = ()
+    owner_email: str | None = None    # this email is the owner, not a separate account
     warnings: tuple[str, ...] = field(default=(), compare=False)
+
+    @property
+    def access_enabled(self) -> bool:
+        return bool(self.access_team and self.access_aud and self.access_hosts)
 
     @property
     def realtime_enabled(self) -> bool:
@@ -209,6 +222,10 @@ class Settings:
             f"  NTFY_TOKEN            {mask(self.ntfy_token, 'not set')}",
             f"  HOME_ASSISTANT_URL    {self.home_assistant_url or '(not set: stop alerts go through ntfy)'}",
             f"  HOME_ASSISTANT_TOKEN  {mask(self.home_assistant_token, 'not set')}",
+            f"  ACCESS_HOSTS          {', '.join(self.access_hosts) or '(not set: no accounts, one shared profile)'}",
+            f"  ACCESS_TEAM           {self.access_team or '(not set)'}",
+            f"  ACCESS_AUD            {mask(self.access_aud, 'not set')}",
+            f"  OWNER_EMAIL           {'set' if self.owner_email else '(not set)'}",
             f"  EXPORT_MAX_ROWS       {self.export_max_rows}",
             f"  LOG_LEVEL             {self.log_level}",
         ]
@@ -253,6 +270,16 @@ def load_settings() -> Settings:
     if ha_url and not ha_token:
         warnings.append("HOME_ASSISTANT_URL is set but HOME_ASSISTANT_TOKEN isn't (a long-lived access token from "
                         "your Home Assistant profile); stop alerts go through ntfy")
+    access_hosts = tuple(h.strip().lower() for h in (_str_env("ACCESS_HOSTS") or "").split(",") if h.strip())
+    access_team = (_str_env("ACCESS_TEAM") or "").strip().lower().removeprefix("https://").rstrip("/") or None
+    access_aud = (_str_env("ACCESS_AUD") or "").strip() or None
+    if access_team and not re.fullmatch(r"[a-z0-9-]+\.cloudflareaccess\.com", access_team):
+        warnings.append(f"ACCESS_TEAM={access_team!r} should look like yourteam.cloudflareaccess.com")
+        access_team = None
+    if access_hosts and not (access_team and access_aud):
+        warnings.append("ACCESS_HOSTS is set but ACCESS_TEAM or ACCESS_AUD isn't: requests for those names "
+                        "are refused until both are set")
+    owner_email = (_str_env("OWNER_EMAIL") or "").strip().lower() or None
     level = (_str_env("LOG_LEVEL", "INFO") or "INFO").upper()
     if level not in VALID_LOG_LEVELS:
         warnings.append(f"LOG_LEVEL={level!r} is not one of {', '.join(VALID_LOG_LEVELS)}; using INFO")
@@ -303,5 +330,9 @@ def load_settings() -> Settings:
         ntfy_token=read_secret("NTFY_TOKEN", warnings, "sending to ntfy without a token"),
         home_assistant_url=ha_url,
         home_assistant_token=ha_token,
+        access_team=access_team,
+        access_aud=access_aud,
+        access_hosts=access_hosts,
+        owner_email=owner_email,
         warnings=tuple(warnings),
     )

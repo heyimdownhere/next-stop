@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark light">
   <title>Next Stop</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
@@ -348,14 +348,20 @@
       <h2 id="settings-title">Settings</h2>
     </div>
 
+    <section class="settings-card" id="account-card" hidden>
+      <div class="card-head"><h3>Account</h3></div>
+      <p class="small">Signed in as <b id="account-email"></b>. Your commute and stop alerts are your own, and follow you to any phone or computer you sign in on.</p>
+      <a id="account-sign-out" class="secondary-btn" href="/cdn-cgi/access/logout">Sign out</a>
+    </section>
+
     <section class="settings-card">
-      <div class="card-head"><h3 id="settings-commute-title">Your commute</h3><span class="muted small">All devices</span></div>
+      <div class="card-head"><h3 id="settings-commute-title">Your commute</h3><span id="commute-scope" class="muted small">All devices</span></div>
       <dl id="settings-commute" class="kv"></dl>
       <button type="button" id="settings-commute-edit" class="secondary-btn">Edit commute</button>
     </section>
 
     <section class="settings-card" id="stop-alerts-card" hidden>
-      <div class="card-head"><h3>Stop alerts</h3><span class="muted small">This device</span></div>
+      <div class="card-head"><h3>Stop alerts</h3><span id="stop-alerts-scope" class="muted small">This device</span></div>
       <p class="muted small">A notification on your phone as your Metra or CTA 'L' train nears your stop. Open a train and tap 🔔 next to the stop you get off at. The server watches the train, so the alert comes even with the app closed. These are your usual settings; <b>Change</b> on an alert sets different ones for that train only.</p>
       <div id="stop-alerts-off" hidden>
         <p class="small">Turned off on this server (<code>STOP_ALERTS=false</code> in the Docker/Unraid settings).</p>

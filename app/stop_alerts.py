@@ -57,6 +57,7 @@ import httpx2 as httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from .identity import current_user, user_key
 from .util import atomic_write, haversine_m as distance_m, json_response as _json
 
 if TYPE_CHECKING:
@@ -91,6 +92,10 @@ GIVE_UP_AFTER = 6 * 3600  # a watch older than this is dropped, whatever happene
 SEND_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 # What the app sends: 32 hex characters from the browser's random generator.
 DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+# A signed-in account has one device, whatever phone or computer it uses, so
+# its alerts and topic follow it. Its id is this plus identity.user_key(email);
+# no browser can ask for such an id with X-Device-Id.
+ACCOUNT_PREFIX = "acct-"
 TOPIC_PREFIX = "nextstop-"
 
 
@@ -242,6 +247,9 @@ class Device:
     news_sent: dict[str, float] = field(default_factory=dict)
     # With Home Assistant: this device's notify service ("mobile_app_pixel_8").
     ha_service: str | None = None
+    # The account (an email) for a signed-in account's one device (id
+    # ACCOUNT_PREFIX + key); None: the owner's devices, one per browser.
+    user: str | None = None
 
 
 @dataclass
@@ -329,18 +337,25 @@ class StopAlerts:
     def device(self, device_id: str, now: float | None = None) -> Device:
         """The device with this id, made (with its own new topic) the first time
         it's seen. ValueError for an id that isn't one the app makes."""
-        if not DEVICE_ID.match(device_id or ""):
+        if not DEVICE_ID.match(device_id or "") or device_id.startswith(ACCOUNT_PREFIX):
             raise ValueError("Missing or malformed device id")
+        return self._device(device_id, None, now)
+
+    def account_device(self, email: str, now: float | None = None) -> Device:
+        """A signed-in account's device (one per account), made the first time."""
+        return self._device(ACCOUNT_PREFIX + user_key(email), email.strip().lower(), now)
+
+    def _device(self, device_id: str, user: str | None, now: float | None) -> Device:
         now = time.time() if now is None else now
         with self._lock:
             d = self.devices.get(device_id)
             if d is None:
                 if len(self.devices) >= MAX_DEVICES:
                     self._forget_oldest_device()
-                d = Device(id=device_id, topic=new_topic(), created_at=now, last_seen=now)
+                d = Device(id=device_id, topic=new_topic(), created_at=now, last_seen=now, user=user)
                 self.devices[device_id] = d
                 self._save_devices()
-                log.info("New device for stop alerts (%d in all)", len(self.devices))
+                log.info("New %s for stop alerts (%d in all)", "account" if user else "device", len(self.devices))
             elif now - d.last_seen > 86400:  # once a day is plenty for "last seen"
                 d.last_seen = now
                 self._save_devices()
@@ -348,7 +363,8 @@ class StopAlerts:
 
     def _forget_oldest_device(self) -> None:
         busy = {w.device_id for w in self.watches.values()}
-        idle = [d for d in self.devices.values() if d.id not in busy]
+        # An account's device is never dropped: its topic is the one its phone follows.
+        idle = [d for d in self.devices.values() if d.id not in busy and d.user is None]
         if not idle:
             raise ValueError("Too many devices have stop alerts set; try again later.")
         del self.devices[min(idle, key=lambda d: d.last_seen).id]
@@ -956,8 +972,11 @@ def make_router(alerts: StopAlerts) -> APIRouter:
     r = APIRouter(tags=["Stop alerts"])
 
     def device_or_400(device_id: str | None) -> Device:
+        """A signed-in account's one device; otherwise (the owner) the browser's,
+        by its X-Device-Id."""
+        user = current_user.get()
         try:
-            return alerts.device(device_id or "")
+            return alerts.account_device(user) if user else alerts.device(device_id or "")
         except ValueError as exc:
             raise HTTPException(400, f"{exc}: send this device's id in the X-Device-Id header.")
 

@@ -1,4 +1,11 @@
-"""Small server-side settings shared by every device (e.g. the home station)."""
+"""Small server-side settings (e.g. the home station), one set per account.
+
+The owner's settings are the file given (e.g. /config/settings.json), as
+before accounts existed. Each other account (see app/identity.py) has its own
+copy in /config/users/<key>/<same name>, where <key> is a hash of the email.
+Which one is used follows the account of the request being handled
+(identity.current_user; background tasks set it with identity.as_user).
+"""
 
 from __future__ import annotations
 
@@ -7,9 +14,11 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from .identity import current_user, user_key
 from .util import atomic_write
 
-# None means "not set here": fall back to the environment (HOME_STATION etc.).
+# None means "not set here": the owner falls back to the environment
+# (HOME_STATION etc.); other accounts have no fallback.
 DEFAULTS = {
     "home_station": None,
     "home_dest": None,
@@ -19,7 +28,7 @@ DEFAULTS = {
 }
 
 
-class UserSettings:
+class SettingsFile:
     def __init__(self, path: Path):
         self.path = path
         self._lock = threading.Lock()
@@ -59,3 +68,31 @@ class UserSettings:
             atomic_write(self.path, json.dumps(data, indent=2).encode())
             self._seen = None
             return data
+
+
+class UserSettings:
+    """The settings file of the current account."""
+
+    def __init__(self, path: Path, users_dir: Path | None = None):
+        self.path = path
+        self.users_dir = users_dir or path.parent / "users"
+        self._owner = SettingsFile(path)
+        self._files: dict[str, SettingsFile] = {}
+        self._lock = threading.Lock()
+
+    def file(self) -> SettingsFile:
+        email = current_user.get()
+        if not email:
+            return self._owner
+        key = user_key(email)
+        with self._lock:
+            f = self._files.get(key)
+            if f is None:
+                f = self._files[key] = SettingsFile(self.users_dir / key / self.path.name)
+            return f
+
+    def load(self) -> dict:
+        return self.file().load()
+
+    def update(self, changes: dict, check: Callable[[dict], None] | None = None) -> dict:
+        return self.file().update(changes, check)
