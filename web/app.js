@@ -323,7 +323,8 @@
     document.querySelectorAll("#board-list .dep[data-trip]").forEach((li) => {
       const on = !!state.selectedTrip && li.dataset.trip === state.selectedTrip;
       li.classList.toggle("selected", on);
-      li.setAttribute("aria-pressed", String(on));
+      const b = li.querySelector(".dep-hit");
+      if (b) b.setAttribute("aria-pressed", String(on));
       if (on) hit = li;
     });
     if (hit && scroll) hit.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -347,7 +348,7 @@
     }
   }
   $("board-list").addEventListener("click", (e) => {
-    if (CTA.active() || e.target.closest("a, button")) return;
+    if (CTA.active() || e.target.closest("a, button:not(.dep-hit)")) return;
     const li = e.target.closest(".dep[data-trip]");
     if (li) pickBoardTrain(li);
   });
@@ -570,7 +571,7 @@
     localStorage.removeItem(STATION_KEY);
     fromPicker.sync();
     selectDest("");  // also refreshes the board and the map's trains
-    if (view.pickers === "hide") { pickersOpen = true; applyView(); }  // so a station can be picked
+    if (pickersHidden()) { pickersOpen = true; applyView(); }  // so a station can be picked
     mapView.fitLines();
   }
   function updateClear() {
@@ -714,6 +715,9 @@
       const r = await putJson("/api/settings", values);
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
       state.home = await r.json();
+      localStorage.setItem(HAS_HOME_KEY, state.home.home_station ? "1" : "0");
+      // Home just set: the boxes would hide (pickers "auto"); keep them open until Done.
+      if (pickersHidden() && !$("picker").hidden) { pickersOpen = true; applyView(); }
       if (!$("settings-page").hidden) fillSettings();
     } catch (e) {
       console.warn(e);
@@ -748,7 +752,7 @@
   function goToLeg() {
     const leg = state.home.leg;
     if (!leg) return;
-    if (pickersOpen && view.pickers === "hide") { pickersOpen = false; applyView(); }  // opened by Clear
+    if (pickersOpen && pickersHidden()) { pickersOpen = false; applyView(); }  // opened by Clear
     selectDest(leg.to || "", { refresh: false });
     selectStation(leg.from);
   }
@@ -764,7 +768,7 @@
       saveProfile(kind === "home" ? { home_station: state.station } : { work_station: state.station }, `${kind} station`);
       return;
     }
-    if (pickersOpen && view.pickers === "hide") { pickersOpen = false; applyView(); }  // opened by Clear
+    if (pickersOpen && pickersHidden()) { pickersOpen = false; applyView(); }  // opened by Clear
     if (other) { selectDest(target, { refresh: false }); selectStation(other); }
     else { selectDest(kind === "home" ? (p.home_dest || "") : "", { refresh: false }); selectStation(target); }
   }
@@ -920,7 +924,9 @@
       $("board-title").textContent = "Choose a station";
       $("board-list").innerHTML = "";
       $("board-notice").hidden = true;
-      showEmpty("Search for a station above, tap one on the map, or use To home / To work.");
+      showEmpty(state.home.home_station || state.home.work_station
+        ? "Search for a station above, tap one on the map, or tap Home / Work."
+        : "Search for a station above, or tap one on the map.");
       updateHomeUi();
       return;
     }
@@ -1026,7 +1032,7 @@
     const asOf = d.data_as_of || {};
     $("board-updated").textContent = asOf.realtime_updated ? `Metra ${fmtDateTime(asOf.realtime_updated)}` : "Metra data";
     $("board-updated").title = dataStatement(asOf, "train");
-    $("data-line").textContent = DISCLAIMER;
+    $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
     $("data-line").hidden = false;
     $("board-list").innerHTML = "";
     showEmpty("");
@@ -1187,6 +1193,18 @@
     quietBoard = false;
   }
 
+  // Screen readers hear the board only when its first train changes (a new next train, or
+  // its time moved), not on every refresh.
+  let lastFirst = null;
+  function announceFirst(d) {
+    const r = (d.departures || []).find((x) => !x.skipped && !x.cancelled);
+    const key = r ? `${d.station && d.station.id}|${r.trip_id}|${fmtTime(r.time)}` : "";
+    if (lastFirst !== null && key !== lastFirst) {
+      const late = r && r.delay >= 60 ? `, ${Math.round(r.delay / 60)} min late` : "";
+      $("board-live").textContent = r ? `Next train ${fmtTime(r.time)} to ${r.destination || r.route_name || ""}${late}.` : "No upcoming trains.";
+    }
+    lastFirst = key;
+  }
   function renderBoardInner() {
     const d = state.departures;
     renderBoardNotice();
@@ -1212,8 +1230,9 @@
     $("board-updated").textContent = asOf.realtime_updated ? `Metra ${fmtDateTime(asOf.realtime_updated)}`
       : asOf.schedule_published ? `Metra schedule ${asOf.schedule_published.split(" ")[0]}` : "Metra data";
     $("board-updated").title = dataStatement(asOf, "train");
-    $("data-line").textContent = DISCLAIMER;
+    $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
     $("data-line").hidden = false;
+    if (d.tab !== "timetable") announceFirst(d);
     if (d.tab === "timetable") { renderTimetable(d, now, from); return; }
     if (!d.departures.length) {
       $("board-list").innerHTML = "";
@@ -1251,8 +1270,8 @@
         (r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : "",
       ].filter(Boolean).join("");
       const sel = r.trip_id && r.trip_id === state.selectedTrip;
-      return `<li class="dep${r.cancelled ? " cancelled" : ""}${sel ? " selected" : ""}" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" tabindex="0" role="button" aria-pressed="${sel}" title="Show this train on the map"` : ""}>
-        <div class="timecol"><div class="time">${bigTime(r.time)}${changed ? `<span class="sched">${fmtTime(r.scheduled)}</span>` : ""}</div></div>
+      return `<li class="dep${r.cancelled ? " cancelled" : ""}${sel ? " selected" : ""}" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : ""}>
+        ${depHit(r, sel)}<div class="timecol"><div class="time">${bigTime(r.time)}${changed ? `<span class="sched">${fmtTime(r.scheduled)}</span>` : ""}</div></div>
         ${r.arrival && d.to
           ? `<div class="main"><div class="dest arr-head"${r.arrival_scheduled && fmtTime(r.arrival_scheduled) !== fmtTime(r.arrival) ? ` title="Scheduled ${esc(fmtTime(r.arrival_scheduled))}"` : ""}>Arrives <b>${fmtTime(r.arrival)}</b> <span class="trip">· ${Math.round((r.arrival - r.time) / 60)} min</span></div>
         <div class="meta">${meta}${r.destination && r.destination !== d.to.name ? `<span class="beyond" title="Continues to ${esc(r.destination)}${r.final_arrival ? `, arriving ${esc(fmtTime(r.final_arrival))}` : ""}">→ ${esc(r.destination)}</span>` : ""}</div>`
@@ -1269,10 +1288,19 @@
     mapView.refreshPopups();  // "Leaves … at" in an open train popup follows the board
   }
 
+  // A board row is a list item with a button over it (tap, Enter or Space): the row itself
+  // stays plain text for screen readers, and the button names the train and its action.
+  function depHit(r, sel) {
+    if (!r.trip_id) return "";
+    const what = `${fmtTime(r.time)} to ${r.destination || r.route_name || "?"}`
+      + (r.skipped ? `, skips ${r.skips || "this stop"}` : r.cancelled ? ", cancelled" : "");
+    return `<button type="button" class="dep-hit" aria-pressed="${!!sel}" aria-label="${esc(what)}: show on the map and its stops" title="Show this train on the map"></button>`;
+  }
+
   // A train Metra now says won't stop here: crossed out, with "Skips <station>".
   function skippedRowHtml(r) {
-    return `<li class="dep cancelled skipped" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" tabindex="0" role="button" title="Show this train on the map"` : ""}>
-        <div class="timecol"><div class="time">${bigTime(r.time)}</div></div>
+    return `<li class="dep cancelled skipped" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : ""}>
+        ${depHit(r, false)}<div class="timecol"><div class="time">${bigTime(r.time)}</div></div>
         <div class="main"><div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>
         <div class="meta">${chip(r.route_short, r.color, r.text_color)}<span class="badge cancel">Skips ${esc(r.skips || "this stop")}</span>${r.train ? `<span>#${esc(r.train)}</span>` : ""}</div>
         ${r.schedule_change ? `<div class="reason schedchg" title="${esc(r.schedule_change)}">${esc(r.schedule_change)}</div>` : ""}</div>
@@ -1594,8 +1622,19 @@
   });
 
   // ---------- display options (this device only) ----------
-  const view = { pickers: "show", alerts: "bell", alertLines: "all", mapTrains: "dest", count: "5" };
+  // pickers: "auto" hides the From/Going-to boxes once a home station is saved (the board
+  // is then your commute, and Change or Home/Work move it); "show" and "hide" are fixed.
+  const view = { pickers: "auto", alerts: "bell", alertLines: "all", mapTrains: "dest", count: "5" };
   try { Object.assign(view, JSON.parse(localStorage.getItem(VIEW_KEY) || "{}")); } catch (e) { /* ignore */ }
+  // Before "auto", every saved set of options carried the old default "show": move it over once.
+  if (!view.pv) { if (view.pickers === "show") view.pickers = "auto"; view.pv = 2; }
+  // Until the server has answered, go by the last answer (no boxes flashing up on every start).
+  const HAS_HOME_KEY = "next.hasHome";
+  function hasCommute() {
+    const p = CTA.active() ? CTA.profile() : state.homeLoaded && state.home;
+    return p ? !!p.home_station : localStorage.getItem(HAS_HOME_KEY) === "1";
+  }
+  const pickersHidden = () => view.pickers === "hide" || (view.pickers === "auto" && hasCommute());
   // The old "Timetable only" display option is now the Timetable tab.
   if (view.map === "hide" && !localStorage.getItem(TAB_KEY)) localStorage.setItem(TAB_KEY, "timetable");
   delete view.map;
@@ -1688,10 +1727,10 @@
     document.body.classList.toggle("tt-station-mode", state.tab === "timetable" && !lineMode);
     if (state.tab === "timetable") { renderTtHead(); if ($("tt-head").hidden) showEl($("tt-head")); }
     else $("tt-head").hidden = true;
-    const show = !lineMode && (state.tab === "timetable" || view.pickers !== "hide" || pickersOpen);
+    const show = !lineMode && (state.tab === "timetable" || !pickersHidden() || pickersOpen);
     if (show && $("picker").hidden) showEl($("picker")); else if (!show) $("picker").hidden = true;
     const btn = $("change-btn");
-    btn.hidden = view.pickers !== "hide";
+    btn.hidden = !pickersHidden();
     if (!btn._icon) btn._icon = btn.innerHTML;
     btn.innerHTML = pickersOpen ? "Done" : btn._icon;
     btn.classList.toggle("icon-only", !pickersOpen);
@@ -1735,7 +1774,7 @@
     clearTimeout(finder.timer);
     finder.watch = null; finder.busy = false;
     $("find-btn").removeAttribute("aria-busy");
-    $("find-btn-text").textContent = "Which train am I on?";
+    $("find-btn-text").textContent = "My train";
   }
   // Direction and speed: from the phone if it gives them, else from the first and last good
   // readings of the last 20 seconds.
@@ -1822,8 +1861,8 @@
     }
     finder.fixes = []; finder.busy = true; finder.asked = 0; finder.last = null;
     $("find-btn").setAttribute("aria-busy", "true");
-    $("find-btn-text").textContent = "Looking… (tap to stop)";
-    findShow({ head: '<p class="muted">Getting your location. Keep the app open for a few seconds.</p>' });
+    $("find-btn-text").textContent = "Looking…";  // a second tap stops (see findMyTrain)
+    findShow({ head: '<p class="muted">Getting your location. Keep the app open for a few seconds (tap <b>My train</b> again to stop).</p>' });
     finder.watch = navigator.geolocation.watchPosition((pos) => {
       const c = pos.coords;
       finder.fixes.push({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: pos.timestamp / 1000, heading: c.heading, speed: c.speed });
@@ -2314,12 +2353,21 @@
       + other.map(item).join("");
     if (bell) {
       box.hidden = true;
+      // The number counts new alerts on your lines, like the top of the panel; new ones on
+      // other lines only get a small grey dot.
       const unseen = bannerIds.filter((id) => !dismissed.has(id)).length;
+      const unseenMine = mine.filter((a) => !dismissed.has(a.id)).length;
       const badge = $("bell-badge");
       badge.hidden = !unseen;
-      badge.textContent = unseen > 9 ? "9+" : String(unseen);
-      badge.classList.toggle("mine", mine.some((a) => !dismissed.has(a.id)));
-      $("bell-btn").title = bannerIds.length ? `${bannerIds.length} alert${bannerIds.length === 1 ? "" : "s"}${unseen ? `, ${unseen} new` : ""}` : "No alerts";
+      badge.textContent = unseenMine > 9 ? "9+" : unseenMine ? String(unseenMine) : "";
+      badge.classList.toggle("mine", !!unseenMine);
+      badge.classList.toggle("dot", !unseenMine);
+      const s = (n) => (n === 1 ? "" : "s");
+      const label = !bannerIds.length ? "Alerts: none right now"
+        : `Alerts: ${unseenMine ? `${unseenMine} new on your lines` : mine.length ? `${mine.length} on your lines` : "none on your lines"}`
+          + `${unseen - unseenMine ? `, ${unseen - unseenMine} new on other lines` : ""} (${bannerIds.length} alert${s(bannerIds.length)} in all)`;
+      $("bell-btn").title = label;
+      $("bell-btn").setAttribute("aria-label", label);
       $("bell-sub").textContent = !bannerIds.length ? "" : mine.length ? `${mine.length} on your lines` : "None on your lines";
       $("bell-list").innerHTML = listHtml || `<li class="empty">No alerts${view.alertLines === "mine" ? " on your lines" : ""} right now.</li>`;
       return;
@@ -2483,6 +2531,9 @@
     state.stationById = new Map(stations.map((s) => [s.id, s]));
     if (settings) state.home = settings;
     else { try { state.home = await api("/api/settings"); } catch (e) { console.warn(e); } }
+    state.homeLoaded = true;
+    localStorage.setItem(HAS_HOME_KEY, state.home.home_station ? "1" : "0");
+    if (pickersHidden() !== $("picker").hidden) applyView();
     const leg = state.home.leg;
     if (leg && state.stationById.has(leg.from)) {
       // Every device opens on the commute leg for right now (or home).
@@ -2547,12 +2598,13 @@
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead,
     tab: () => state.tab,
     selectedTrip: () => state.selectedTrip,
-    pickersShown: () => state.tab === "timetable" || view.pickers !== "hide" || pickersOpen,
+    pickersShown: () => state.tab === "timetable" || !pickersHidden() || pickersOpen,
     setAlerts: (list) => { state.alerts = list; renderAlerts(); },
     pickTrain: (trip, route) => pickTrain(trip, route),
     // Back to Metra: its lines, stations, trains and board again.
     onMetra: () => {
       state.selectedTrip = null;
+      $("map-data").textContent = DISCLAIMER;  // Metra's statement again (CTA's was showing)
       mapView.updateTrains({ trains: [] });
       if (state.stations.length) mapView.setStations(state.stations);
       if (state.linesGeo) mapView.setLines(state.linesGeo);

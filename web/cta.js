@@ -9,6 +9,8 @@
 (function () {
   "use strict";
   const KEY = { system: "next.system", station: "cta.station", dest: "cta.dest" };
+  // CTA's data terms: shown with its data, as Metra's statement is with Metra's.
+  const CTA_CREDIT = "Data provided by CTA. Not affiliated with or endorsed by CTA.";
   const st = {
     active: localStorage.getItem(KEY.system) === "cta",
     loaded: false,
@@ -144,7 +146,7 @@
         + ` · live positions${d.as_of ? ` · ${host.fmtDateTime(d.as_of)}` : ""}`
       : "No live CTA trains (add CTA_TRAIN_TRACKER_KEY on the server)";
     note.hidden = false;
-    $("map-data").textContent = "Data provided by CTA. Not affiliated with or endorsed by CTA.";
+    $("map-data").textContent = CTA_CREDIT;
     setAttribution(true);
     $("map-data").hidden = false;
   }
@@ -210,7 +212,9 @@
     const upd = $("board-updated");
     if (!st.station) {
       list.innerHTML = "";
-      host.showEmpty("Search for a station above, tap one on the map, or use To home / To work.");
+      host.showEmpty(st.profile && (st.profile.home_station || st.profile.work_station)
+        ? "Search for a station above, tap one on the map, or tap Home / Work."
+        : "Search for a station above, or tap one on the map.");
       upd.textContent = "";
       return;
     }
@@ -259,8 +263,8 @@
       const status = r.delayed ? '<span class="badge cancel" title="CTA says this train is delayed">Delayed</span>'
         : r.live ? '<span class="badge live">Live</span>' : '<span class="badge sched">Scheduled</span>';
       const beyond = r.destination && r.destination !== to ? `<span class="beyond" title="Continues to ${esc(r.destination)}">→ ${esc(r.destination)}</span>` : "";
-      return `<li class="dep cta-dep${trip && sel === trip ? " selected" : ""}" style="--line:${esc(g.color)}"${trip ? ` data-trip="${esc(trip)}" data-route="${esc(g.route_id)}" tabindex="0" role="button" title="Show this train on the map"` : ""}>
-        <div class="timecol"><div class="time">${host.bigTime(r.time)}</div></div>
+      return `<li class="dep cta-dep${trip && sel === trip ? " selected" : ""}" style="--line:${esc(g.color)}"${trip ? ` data-trip="${esc(trip)}" data-route="${esc(g.route_id)}" title="Show this train on the map"` : ""}>
+        ${trip ? `<button type="button" class="dep-hit" aria-pressed="${sel === trip}" aria-label="${esc(`${host.fmtTime(r.time)} to ${r.destination || g.label}`)}: show on the map and its stops" title="Show this train on the map"></button>` : ""}<div class="timecol"><div class="time">${host.bigTime(r.time)}</div></div>
         <div class="main"><div class="dest arr-head">${r.arrives ? `Arrives <b>${esc(host.fmtTime(r.arrives))}</b> <span class="trip">· ${ride} min</span>` : esc(r.destination || g.label)}</div>
           <div class="meta">${host.chip(g.route_short, g.color, g.text_color)} ${status}${r.run ? ` <span class="muted">#${esc(r.run)}</span>` : ""}${beyond}</div></div>
         <div class="mins">${untilHtml(r, now)}</div>
@@ -675,6 +679,9 @@
     $("board-list").innerHTML = ""; $("tt").innerHTML = "";
     $("board-notice").hidden = true;
     host.applyView();
+    // Credit CTA (not Metra) right away, before the first CTA data arrives.
+    $("map-data").textContent = CTA_CREDIT;
+    if (!$("data-line").hidden) $("data-line").textContent = CTA_CREDIT;
     if (!(await load())) return;
     host.mapView.updateTrains({ trains: [] });
     host.mapView.setStations(st.stations.map((x) => ({ ...x, name: x.display })));

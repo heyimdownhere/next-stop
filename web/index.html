@@ -70,13 +70,6 @@
         <button type="button" role="tab" id="tab-timetable" data-tab="timetable" aria-selected="false">Timetable</button>
         <button type="button" role="tab" id="tab-map" data-tab="map" aria-selected="false">Map</button>
       </nav>
-      <div class="find" id="find">
-        <button type="button" id="find-btn" class="find-btn">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>
-          <span id="find-btn-text">Which train am I on?</span>
-        </button>
-        <div id="find-out" class="find-out" aria-live="polite" hidden></div>
-      </div>
       <div class="tt-head" id="tt-head" hidden>
         <div class="chip-bar" id="tt-chip-bar" role="tablist" aria-label="Line timetables">
           <div class="chip-pin" id="tt-line-pin"></div>
@@ -186,12 +179,18 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6a2 2 0 0 1 2 2v2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2Zm0 4h6V5H9v2Z"/></svg>
             <span id="go-work-text">Work</span>
           </button>
+          <button id="find-btn" class="home-btn find-chip" type="button" title="Which train am I on? (uses your location)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>
+            <span id="find-btn-text" class="find-chip-text">My train</span>
+          </button>
           <button id="change-btn" class="home-btn icon-only" type="button" aria-controls="picker" aria-expanded="false" aria-label="Change stations" title="Change stations" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.8 9.94l-3.75-3.75L3 17.25Zm17.7-10.2a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg></button>
           <button id="clear-btn" class="home-btn icon-only" type="button" aria-label="Clear" title="Clear: show all trains" hidden>✕</button>
           <span id="board-tag" class="home-tag" hidden></span>
           <span id="board-updated" class="muted small"></span>
+          <span id="board-live" class="sr-only" aria-live="polite"></span>
           </div>
         </div>
+        <div id="find-out" class="find-out" aria-live="polite" hidden></div>
         <div id="board-notice" class="board-notice" hidden>
           <button type="button" class="bn-main" id="board-notice-main"></button>
           <button type="button" class="bn-x" id="board-notice-x" aria-label="Hide this alert" title="Hide (swipe also works)">✕</button>
@@ -431,10 +430,11 @@
       <fieldset class="seg-field">
         <legend>From / Going to boxes</legend>
         <div class="seg">
+          <label><input type="radio" name="pickers" value="auto"><span>Auto</span></label>
           <label><input type="radio" name="pickers" value="show"><span>Show</span></label>
           <label><input type="radio" name="pickers" value="hide"><span>Hide</span></label>
         </div>
-        <p class="hint">Hidden: tap <b>Change</b> next to the board title when you need them.</p>
+        <p class="hint">Auto: hidden once your home station is set. Hidden: tap <b>Change</b> (the pencil) next to Home / Work when you need them.</p>
       </fieldset>
       <fieldset class="seg-field">
         <legend>Alerts</legend>
