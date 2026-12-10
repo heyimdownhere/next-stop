@@ -117,7 +117,7 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 
 ### Find my train (Metra)
 
-- On a train, tap **📍 Which train am I on?** under the tabs. The phone reads your location for up to 20 seconds while the app is open, and the server compares it with every running Metra train.
+- On a train, tap the **📍** pin next to Home / Work ("Which train am I on?"). The phone reads your location for up to 20 seconds while the app is open, and the server compares it with every running Metra train.
 - One clear match opens that train's stops, ready for a 🔔 stop alert. If a few trains could be yours, it lists them to pick from. If no running train is near you, it says **Not on a train** (and how far off the nearest one is).
 - If the train still stops at your home or work station, it offers **🔔 Alert me before <station>** in one tap: the station your commute is heading to now, else the farther one along.
 - How it decides: it allows for how far each train could have gone since Metra's last GPS report (usually 10–20 seconds old), plus your phone's accuracy. When you're moving, trains seen going the other way are ruled out. A train's direction comes from how it has actually moved, not from Metra's "bearing", which is the way the cab faces: push-pull trains leave a terminal backwards. Trains Metra has no position for are placed by the timetable and never count as a sure match.
