@@ -71,7 +71,7 @@
 
   function isLight() { return document.documentElement.dataset.theme === "light"; }
 
-  function createMap({ container, onStationClick, popupHtml, onTrainSelect, onLineFocus }) {
+  function buildMap({ container, onStationClick, popupHtml, onTrainSelect, onLineFocus }) {
     const settings = loadSettings();
     const save = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -121,7 +121,9 @@
       pitchWithRotate: true,
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-left");
-    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: "Data: Metra" }), "bottom-right");
+    // (The CTA side may already be on by the time the map is made.)
+    const dataBy = document.body.classList.contains("sys-cta") ? "Data: CTA" : "Data: Metra";
+    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: dataBy }), "bottom-right");
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false }, trackUserLocation: false }), "top-left");
 
     let markReady;
@@ -799,6 +801,120 @@
       },
       setMapStatus,
       get lastTrains() { return lastTrains; },
+    };
+  }
+
+  // ---- MapLibre loads after the board ----------------------------------------
+  // index.html doesn't load MapLibre (~300 KB, and a lot of script to run on a
+  // phone): the map is made once load() is called (app.js: when the board is up).
+  // Until then the calls the app makes wait here and are made on the map, in
+  // order, once it exists; repeated data calls (new trains every poll) keep only
+  // the newest.
+  let library = null;
+  function loadLibrary() {
+    if (window.maplibregl) return Promise.resolve();
+    if (!library) {
+      const tpl = document.getElementById("maplibre-src");
+      const el = tpl && tpl.content.querySelector("script[src]");
+      library = el ? import(new URL(el.getAttribute("src"), document.baseURI).href)
+        : Promise.reject(new Error("no #maplibre-src in the page"));
+      library.catch(() => { library = null; });
+    }
+    return library;
+  }
+
+  const LATEST_ONLY = new Set(["setLines", "setStations", "updateTrains", "setMapStatus", "setPlaces", "resize",
+    "keepFramed", "onThemeChange", "refreshPopups", "closePopups", "fitLines", "fitPlaces"]);
+
+  function createMap(opts) {
+    let real = null, loading = null, tries = 0;
+    const queue = [];  // [name, args] made before the map existed
+    const early = { trains: null, focus: null, selectedTrip: null };  // what the getters say meanwhile
+
+    function later(name, args) {
+      if (LATEST_ONLY.has(name)) {
+        const prev = queue.find((q) => q[0] === name);
+        if (prev) { prev[1] = args; return; }
+      }
+      queue.push([name, args]);
+      if (queue.length > 200) queue.shift();
+    }
+    // Until the map exists a call answers with a resolved promise (some are awaited).
+    const method = (name) => (...args) => {
+      if (real) return real[name](...args);
+      later(name, args);
+      return Promise.resolve();
+    };
+
+    function load() {
+      if (real || loading) return loading || Promise.resolve();
+      loading = loadLibrary().then(async () => {
+        real = buildMap(opts);
+        // In order, each finished before the next (e.g. the commute pins are set before the fit to them).
+        for (const [name, args] of queue.splice(0)) {
+          try { await real[name](...args); } catch (e) { console.warn("map:", name, e); }
+        }
+      }, (e) => {
+        loading = null;
+        console.warn("map: MapLibre couldn't load", e);
+        // Offline, say: try again when the connection is back, or in a while.
+        if (++tries < 6) {
+          const again = () => { window.removeEventListener("online", again); clearTimeout(timer); load(); };
+          const timer = setTimeout(again, 30000);
+          window.addEventListener("online", again);
+        }
+      });
+      return loading;
+    }
+
+    return {
+      load,
+      get map() { return real && real.map; },
+      setLines: method("setLines"),
+      setStations: method("setStations"),
+      updateTrains(data) {
+        if (real) return real.updateTrains(data);
+        early.trains = data;
+        later("updateTrains", [data]);
+        return undefined;
+      },
+      resize: method("resize"),
+      // Returns whether the train is on the map (until it exists: in the newest trains).
+      selectTrip(tripId, routeId) {
+        if (real) return real.selectTrip(tripId, routeId);
+        early.selectedTrip = tripId;
+        later("selectTrip", [tripId, routeId]);
+        return !!(early.trains && early.trains.trains.some((t) => t.trip_id === tripId));
+      },
+      clearSelection(notify) {
+        if (real) return real.clearSelection(notify);
+        early.selectedTrip = null;
+        later("clearSelection", [notify]);
+        return undefined;
+      },
+      fitLines: method("fitLines"),
+      setLineFocus(rid, o = {}) {
+        if (real) return real.setLineFocus(rid, o);
+        early.focus = rid || null;
+        later("setLineFocus", [rid, { ...o, silent: true }]);
+        if (opts.onLineFocus && !o.silent) opts.onLineFocus(early.focus);
+        return undefined;
+      },
+      get lineFocus() { return real ? real.lineFocus : early.focus; },
+      closePopups: method("closePopups"),
+      refreshPopups: method("refreshPopups"),
+      get selectedTrip() { return real ? real.selectedTrip : early.selectedTrip; },
+      setPlaces: method("setPlaces"),
+      fitPlaces(animate) {
+        if (real) return real.fitPlaces(animate);
+        later("fitPlaces", [animate]);
+        return true;
+      },
+      keepFramed: method("keepFramed"),
+      flyTo: method("flyTo"),
+      onThemeChange: method("onThemeChange"),
+      setMapStatus: method("setMapStatus"),
+      get lastTrains() { return real ? real.lastTrains : early.trains; },
     };
   }
 

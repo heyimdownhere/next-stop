@@ -504,9 +504,11 @@
     </div>
   </section>
 
-  <!-- MapLibre is an ES module (sets window.maplibregl); the rest are deferred so they
-       run after it, in this order. -->
-  <script type="module" src="vendor/maplibre/global.mjs"></script>
+  <!-- MapLibre (an ES module that sets window.maplibregl; about 300 KB) isn't loaded
+       here, so it never holds up the board: map.js loads it once the board is up.
+       The template only names its versioned address; nothing in it is fetched or run.
+       The app's scripts are deferred: they run in this order once the page is read. -->
+  <template id="maplibre-src"><script type="module" src="vendor/maplibre/global.mjs"></script></template>
   <script defer src="vendor/protomaps/basemaps.js"></script>
   <script defer src="map.js"></script>
   <script defer src="cta.js"></script>

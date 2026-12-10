@@ -2600,7 +2600,23 @@
   }
 
   // ---------- boot ----------
+  // Resolves once the board (or timetable) has something in it, or after a few seconds anyway.
+  function boardShown() {
+    return new Promise((resolve) => {
+      const lists = [$("board-list"), $("tt")];
+      const shown = () => lists.some((el) => el.children.length);
+      if (shown()) { resolve(); return; }
+      const done = () => { watch.disconnect(); clearTimeout(timer); resolve(); };
+      const watch = new MutationObserver(() => { if (shown()) done(); });
+      lists.forEach((el) => watch.observe(el, { childList: true }));
+      const timer = setTimeout(done, 4000);
+    });
+  }
+
   async function boot() {
+    // The map library loads once the board is up, so it never holds the board up.
+    // The wall display has no map, so there it never loads.
+    if (!KIOSK) boardShown().then(() => mapView.load());
     // Ask for everything at once (one round trip instead of four in a row);
     // only if the server is still downloading the schedule do we wait and ask again.
     const fetchAll = () => [
