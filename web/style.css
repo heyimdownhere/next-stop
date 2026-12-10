@@ -1156,3 +1156,6 @@ body.sys-cta .find-chip, body.sys-cta .find-out { display: none; }
 .find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .board-actions .home-btn { min-height: 25px; }  /* icon-only chips as tall as the others */
 #board-updated.offline { color: var(--minor); font-weight: 600; }
+/* Nothing may widen the page sideways (on a 320 px phone the invisible tap areas at the
+   right edge, and the top bar itself, reached a few px past the screen). */
+html, body { overflow-x: clip; }
