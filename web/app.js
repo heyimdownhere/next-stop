@@ -2590,7 +2590,9 @@
       pending = fetchAll();
     }
     showEmpty("");
-    let [stations, settings, lines] = await Promise.all(pending);
+    // The board needs only the stations and settings; the line shapes (the
+    // biggest answer) are for the map, and are waited for once the board is on its way.
+    let [stations, settings] = await Promise.all(pending.slice(0, 2));
     if (!Array.isArray(stations) || !stations.length) stations = await api("/api/stations");
     state.stations = stations;
     state.stationById = new Map(stations.map((s) => [s.id, s]));
@@ -2609,8 +2611,8 @@
     // The board comes first; the map gets its data right after.
     mapView.setStations(stations);
     if (!$("map-head").hidden) renderMapHead();
-    if (lines) state.linesGeo = lines;
-    else state.linesGeo = await api("/api/lines").catch(() => null);
+    const lines = await pending[2];
+    state.linesGeo = lines || await api("/api/lines").catch(() => null);
     if (state.linesGeo && !CTA.active()) mapView.setLines(state.linesGeo);
     // Open the map framed on your commute rather than the whole system.
     if (!CTA.active()) syncMapPlaces().then(() => mapView.fitPlaces(false));
