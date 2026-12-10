@@ -52,7 +52,7 @@ Over the first days and weeks:
 - [x] **Stop alerts via Home Assistant.** `HomeAssistantNotifier` in `app/stop_alerts.py`, used when `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` are set; each device picks its `notify.mobile_app_…` service in Settings → Stop alerts. Commute notifications go the same way. **To do on the server:** make a long-lived token in Home Assistant, set both, pick your phone, send a test.
 - [x] **"Leave now" alerts.** Done (Settings → Stop alerts → Commute, via ntfy). Set how long it takes to get to your station; get told when to leave, adjusted for live delays ("Leave by 7:04 for the 7:12, running 3 min late"). It can use the home/work profile and `/api/now`. Deliver via Home Assistant (`notify.mobile_app_…`) or ntfy.
 - [x] **Phone notification for schedule changes.** Done as "Line news" (ntfy). Home Assistant notification when a schedule-change alert or a cancellation affects your lines or your next train (alerts already carry `schedule_change` in `/api/alerts`).
-- [ ] **Alerts for your own stations.** Feature station-level alerts (elevator outages, entrance closures) for your home and work stations, and notify when one affects your train.
+- [x] **Alerts for your own stations.** Alerts naming your home or work station (elevator outages, entrance closures) are tagged Home/Work station, listed first in the bell, shown above that station's board ("At this station"), and sent once with Line news. Not done: an alert at the stop a 🔔 stop alert is set for (that train's stop rather than your home/work). Check with a real Metra elevator alert: it only works if Metra names the station (not just the line) in the alert.
 - [x] **Remote access with Tailscale.** Working. Don't port-forward the app: it has no login.
 
 ## 5. Ideas

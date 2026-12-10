@@ -142,7 +142,7 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 In ⚙ Settings → Stop alerts → Commute, per device, sent the same way as stop alerts (ntfy, or Home Assistant). They use the home and work stations and workdays from Settings → Home and work.
 
 - **Leave now**: set the earliest train you aim for from home in the morning (and from work in the evening) and how many minutes the walk to the station takes. On workdays, "Leave by 7:04 for the 7:12" comes 5 minutes before you need to go. The time follows the train's live departure, so a late train means a later "leave by" ("running 5 min late: it leaves about 7:17"). If that train is cancelled, you're told about the next one, and that the first is cancelled. Clear the time to turn it off.
-- **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
+- **Line news** (off until you turn it on): Metra's schedule-change alerts on your commute's lines (the lines serving both home and work), alerts at your home or work station (elevators, entrances), and cancelled trains in the next 2 hours on the leg you're on now (home → work before the switch time, work → home after). Each comes once, and none between 11 PM and 5 AM: anything still current goes out in the morning.
 
 ### Map
 
@@ -168,6 +168,7 @@ In ⚙ Settings → Stop alerts → Commute, per device, sent the same way as st
 
 - Shown behind a **🔔 bell** with a badge for new ones (red if they're on your lines), as a **banner** across the top, or **off**. Choose **all lines** or **my lines** (lines through your home, work and selected stations).
 - Alerts that mean trains won't match the timetable (extra service, line closures, trains running express) are tagged **Schedule change**, listed first, and shown above the board for your line.
+- **Your own stations**: an alert naming your home or work station (an elevator out, an entrance closed, a platform change) counts as yours whatever line it's filed under. It's tagged **Home station** / **Work station**, listed first, and shown above that station's board as **At this station**. With **Line news** on, it also comes to your phone once.
 - Trains that stop updating for 3+ minutes, or still carry a trip that has ended, are hidden from the map.
 - The status pill checks the age of Metra's data itself ("Live · 4 min old" when Metra falls behind) and falls back to the schedule if the feed fails.
 

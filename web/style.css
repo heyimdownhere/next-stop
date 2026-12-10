@@ -432,6 +432,7 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
 
 /* ---- schedule changes ---- */
 .badge.schedchg { color: #b26a00; }
+.badge.stn { color: var(--accent); }
 [data-theme="dark"] .badge.schedchg { color: #ffb84d; }
 .badge.extra { color: var(--accent); }
 .reason.schedchg { color: #b26a00; }

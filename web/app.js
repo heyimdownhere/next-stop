@@ -2370,15 +2370,26 @@
         if (st) st.routes.forEach((r) => myLines.add(r));
       }
     }
-    const isMine = (a) => a.routes.some((r) => myLines.has(r.id));
+    // Your own stations: an alert naming one (an elevator out, an entrance closed) is yours
+    // whatever line it's filed under.
+    const myStations = CTA.active() ? new Set()
+      : new Map([[state.home.home_station, "Home"], [state.home.work_station, "Work"], [state.station, "Here"]].filter(([id]) => id).reverse());
+    const atMine = (a) => (a.station_ids || []).find((id) => myStations.has(id));
+    const isMine = (a) => a.routes.some((r) => myLines.has(r.id)) || !!atMine(a);
     // Alerts you haven't hidden come first, so a new one leads the banner.
-    // Then timetable changes before other notices (elevators, construction...).
-    const fresh = (a) => (dismissed.has(a.id) ? 2 : 0) + (a.schedule_change ? 0 : 1);
+    // Then timetable changes and your stations before other notices (construction...).
+    const fresh = (a) => (dismissed.has(a.id) ? 2 : 0) + (a.schedule_change || atMine(a) ? 0 : 1);
+    const stationTag = (a) => {
+      const id = atMine(a);
+      if (!id) return "";
+      const st = state.stationById.get(id);
+      return ` <span class="badge stn" title="${esc(st ? st.name : "")}">${esc(myStations.get(id) === "Here" ? (st ? st.name : "This station") : `${myStations.get(id)} station`)}</span>`;
+    };
     const mine = alerts.filter(isMine).sort((x, y) => fresh(x) - fresh(y));
     const other = view.alertLines === "mine" ? [] : alerts.filter((a) => !isMine(a)).sort((x, y) => fresh(x) - fresh(y));
     bannerIds = [...mine, ...other].map((a) => a.id);
     const item = (a) => `<li class="${dismissed.has(a.id) ? "" : "unseen"}">
-      <div>${a.routes.map((r) => chip(r.short_name, r.color, r.text_color)).join(" ")}${a.schedule_change ? ' <span class="badge schedchg">Schedule change</span>' : ""}</div>
+      <div>${a.routes.map((r) => chip(r.short_name, r.color, r.text_color)).join(" ")}${a.schedule_change ? ' <span class="badge schedchg">Schedule change</span>' : ""}${stationTag(a)}</div>
       <h3>${esc(a.header)}</h3>
       ${a.description && a.description !== a.header ? `<p>${esc(a.description)}</p>` : ""}
       ${safeUrl(a.url) ? `<p><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">More info</a></p>` : ""}
@@ -2420,18 +2431,29 @@
     if (CTA.active()) { el.hidden = true; return; }
     const d = state.departures;
     const routes = new Set(((d && d.departures) || []).map((r) => r.route_id));
+    // Schedule changes on the lines shown, and alerts at the board's own stations.
+    const here = new Set([d && d.station && d.station.id, d && d.to && d.to.id].filter(Boolean));
+    const atHere = (a) => (a.station_ids || []).find((id) => here.has(id));
     const hits = view.alerts === "off" ? []
-      : (state.alerts || []).filter((a) => a.schedule_change && a.routes.some((r) => routes.has(r.id)))
-        .sort((x, y) => noticeHidden.has(x.id) - noticeHidden.has(y.id));  // ones you haven't hidden first
+      : (state.alerts || []).filter((a) => (a.schedule_change && a.routes.some((r) => routes.has(r.id))) || atHere(a))
+        .sort((x, y) => (noticeHidden.has(x.id) - noticeHidden.has(y.id))   // ones you haven't hidden first
+          || ((y.schedule_change ? 1 : 0) - (x.schedule_change ? 1 : 0)));
     noticeIds = hits.map((a) => a.id);
-    // Hidden once swiped away / ✕'d, until a schedule-change alert we haven't hidden shows up.
+    // Hidden once swiped away / ✕'d, until an alert we haven't hidden shows up.
     const show = hits.length && !hits.every((a) => noticeHidden.has(a.id));
     el.style.transform = ""; el.style.opacity = "";
     if (!show) { el.hidden = true; return; }
     if (el.hidden) enter(el);
-    const lines = [...new Set(hits.flatMap((a) => a.routes.filter((r) => routes.has(r.id)).map((r) => r.short_name)))];
-    $("board-notice-main").innerHTML = `<span class="badge schedchg">Schedule change</span>
-      <span class="txt"><b>${esc(lines.join(", "))}:</b> ${esc(hits[0].header)}</span>
+    const first = hits[0];
+    const lines = [...new Set(hits.filter((a) => a.schedule_change).flatMap((a) => a.routes.filter((r) => routes.has(r.id)).map((r) => r.short_name)))];
+    const stn = !(first.schedule_change && lines.length) && state.stationById.get(atHere(first));
+    const badge = first.schedule_change ? '<span class="badge schedchg">Schedule change</span>' : '<span class="badge stn">At this station</span>';
+    $("board-notice-main").innerHTML = `${badge}
+      <span class="txt">${(() => {
+        const who = stn ? stn.name : lines.join(", ");
+        // Metra's alerts often start with the station's name already.
+        return first.header.toLowerCase().startsWith(who.toLowerCase()) ? "" : `<b>${esc(who)}:</b> `;
+      })()}${esc(first.header)}</span>
       ${hits.length > 1 ? `<span class="more">+${hits.length - 1}</span>` : ""}`;
     el.title = hits.map((a) => a.header).join("\n");
   }

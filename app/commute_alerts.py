@@ -126,14 +126,23 @@ class CommuteAlerts:
             return []
         out = []
         mine = self.lines(p)
+        places = [x for x in (p.get("home_station"), p.get("work_station")) if x]
         for a in self.tracker.alerts(now):
             routes = [r for r in a["routes"] if r["id"] in mine]
             key = f"alert:{a['id']}"
-            if not a["schedule_change"] or not routes or key in device.news_sent:
+            if key in device.news_sent:
                 continue
-            names = ", ".join(r["short_name"] for r in routes)
             text = a["description"] if a["description"] and a["description"] != a["header"] else ""
-            out.append((key, f"{names}: {a['header']}", (text[:400] or a["header"]) + " (Metra alert)"))
+            at = [x for x in places if x in a.get("station_ids", ())]
+            if a["schedule_change"] and routes:
+                names = ", ".join(r["short_name"] for r in routes)
+                out.append((key, f"{names}: {a['header']}", (text[:400] or a["header"]) + " (Metra alert)"))
+            elif at:
+                # At your own station: an elevator out, an entrance closed, a platform moved...
+                name = self.tracker.station_label(at[0])
+                head = a["header"] if a["header"].lower().startswith(name.lower()) else f"At {name}: {a['header']}"
+                out.append((key, head,
+                            (text[:400] or a["header"]) + " (Metra alert)"))
         leg = p.get("leg") or {}
         if leg.get("leg") in ("to_work", "to_home") and leg.get("to"):
             try:
