@@ -171,6 +171,10 @@ In ⚙ Settings → Stop alerts → Commute, per device, sent the same way as st
 - Trains that stop updating for 3+ minutes, or still carry a trip that has ended, are hidden from the map.
 - The status pill checks the age of Metra's data itself ("Live · 4 min old" when Metra falls behind) and falls back to the schedule if the feed fails.
 
+### On-time history (Metra)
+
+⚙ Settings → **On-time history** shows how often trains ran on time, day by day: a column per day (hover or tap one for the numbers), the period's totals, and the worst days. **My lines** (the lines serving both your home and work stations) or **All lines**, over 30 days, 90 days or a year. A train counts as on time if it reached the last stop Metra reported under 6 minutes late (Metra's own measure). In a train's sheet, **On-time record for #1234** shows that one train: minutes late at its last stop each day, with cancelled days marked. Every chart has a **Show as a table** view. Needs `METRA_API_TOKEN` (history is recorded from Metra's live data) and fills in as days go by.
+
 ### Wall display
 
 Open `/?kiosk` (e.g. `http://<server>:8080/?kiosk`) on a tablet by the door: only the board for the commute leg of the moment (home → work in the morning, work → home after the switch time, flipping over by itself), in large type, with a clock, your lines' alerts across the top, and no map, boxes or buttons. It keeps the screen on while it's showing (where the browser allows it, usually on https) and uses the device's own trains-on-the-board count and theme. Set the commute from the normal app first.

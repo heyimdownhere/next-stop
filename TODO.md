@@ -63,7 +63,7 @@ Over the first days and weeks:
 - [x] Offline app shell (service worker, `web/sw.js`): opens instantly even with no signal and shows the last board, marked **Offline** with the time it was saved. Needs the https address (browsers only allow service workers there). Check on your phone: open it once on https, turn on flight mode, open it again.
 
 - [x] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door. Also a clock, your lines' alerts, the screen kept on, and it follows the commute leg at the switch time. Check it on the real tablet.
-- [ ] A small history page with charts (per-train on-time trend, worst days).
+- [x] A small history page with charts (per-train on-time trend, worst days): ⚙ Settings → On-time history, and "On-time record for #…" in a train's sheet. Check it once a few days of history are in.
 - [ ] Store train positions in history too (currently predictions, cancellations and alerts only).
 - [x] Update GitHub Actions versions to clear the "Node.js 20 is deprecated" warning.
 - [x] Run the container as a non-root user (Unraid's 99:100): the entrypoint switches to `PUID:PGID`.

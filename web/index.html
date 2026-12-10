@@ -319,6 +319,28 @@
     <div class="sch-scroll" id="sch-scroll"><table class="sch-grid" id="sch-grid"></table></div>
   </section>
 
+  <section id="history-page" class="settings-page history-page" aria-labelledby="hist-title" hidden>
+    <div class="settings-inner">
+      <div class="settings-head">
+        <button type="button" id="hist-back" class="back-btn" aria-label="Back">← Back</button>
+        <h2 id="hist-title">On-time history</h2>
+      </div>
+      <div class="hist-bar">
+        <div class="seg" id="hist-range" role="radiogroup" aria-label="Period">
+          <label><input type="radio" name="hist-range" value="30"><span>30 days</span></label>
+          <label><input type="radio" name="hist-range" value="90"><span>90 days</span></label>
+          <label><input type="radio" name="hist-range" value="365"><span>Year</span></label>
+        </div>
+        <div class="seg" id="hist-lines" role="radiogroup" aria-label="Lines">
+          <label><input type="radio" name="hist-lines" value="mine"><span>My lines</span></label>
+          <label><input type="radio" name="hist-lines" value="all"><span>All lines</span></label>
+        </div>
+      </div>
+      <div id="hist-body" class="hist-body" aria-live="polite"></div>
+      <p class="settings-credits muted small">From Metra's realtime predictions, recorded by this server. Not sponsored, affiliated, or operated by Metra.</p>
+    </div>
+  </section>
+
   <section id="settings-page" class="settings-page" aria-labelledby="settings-title" hidden>
     <div class="settings-inner">
     <div class="settings-head">
@@ -457,6 +479,12 @@
       </fieldset>
     </form>
 
+    <section class="settings-card" id="settings-history" hidden>
+      <div class="card-head"><h3>On-time history</h3><span class="muted small">Metra</span></div>
+      <p class="muted small">How often trains ran on time, day by day, and the worst days, for your lines or all of Metra. Open a train's sheet for that train's own record.</p>
+      <button type="button" id="settings-history-open" class="secondary-btn">Show on-time history</button>
+    </section>
+
     <section class="settings-card">
       <div class="card-head"><h3>About</h3></div>
       <dl id="settings-about" class="kv"></dl>
@@ -477,6 +505,7 @@
   <script defer src="map.js"></script>
   <script defer src="cta.js"></script>
   <script defer src="schedule.js"></script>
+  <script defer src="history.js"></script>
   <script defer src="app.js"></script>
 </body>
 </html>

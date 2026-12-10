@@ -1463,6 +1463,21 @@
     if (d) b.textContent = `⌃ Drag up for all ${d.stops.length} stops`;
   }
 
+  // A Metra train's own on-time record (history.js), when the server keeps history.
+  const trainNumber = (d) => d.train || ((String(d.trip_id || "").match(/^[^_]+_[A-Z]+(\d+)_/) || [])[1]) || null;
+  function histButton(d) {
+    const h = state.status && state.status.history;
+    const num = !d.cta && trainNumber(d);
+    if (!h || !h.enabled || !num || !d.route_id) return "";
+    return `<button type="button" class="link-btn ts-hist" data-hist-route="${esc(d.route_id)}" data-hist-train="${esc(num)}">On-time record for #${esc(num)} ›</button>`;
+  }
+  $("ts-head").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-hist-train]");
+    if (!b) return;
+    closeTrip(true);  // the history page takes the sheet's place in the back history
+    HistoryPage.open({ route: b.dataset.histRoute, train: b.dataset.histTrain });
+  });
+
   function renderTrip(d) {
     const now = serverNow();
     const stops = d.stops;
@@ -1507,7 +1522,7 @@
     }
     $("ts-head").innerHTML = `<div class="ts-title">${chip(d.route_short, d.color, d.text_color)}
         <b id="ts-title">${d.train ? `#${esc(d.train)} ` : ""}to ${esc(d.destination || last.name)}</b>${pill}</div>
-      <div class="ts-sum">${cells.join("")}</div>${alertLine}`;
+      <div class="ts-sum">${cells.join("")}</div>${alertLine}${histButton(d)}`;
     const home = (d.cta ? CTA.profile() : state.home) || {};
     const tag = (st) => st.station_id && st.station_id === home.home_station ? '<span class="ts-tag home">Home</span>'
       : st.station_id && st.station_id === home.work_station ? '<span class="ts-tag work">Work</span>' : "";
@@ -2212,6 +2227,7 @@
   $("settings-back").addEventListener("click", closeSettings);
   $("settings-done").addEventListener("click", closeSettings);
   $("settings-commute-edit").addEventListener("click", () => openCommute());
+  $("settings-history-open").addEventListener("click", () => HistoryPage.open());
 
   function fillSettings() {
     const cta = CTA.active();
@@ -2248,6 +2264,7 @@
       }[mapSt.state] || null],
       ["Trains update", `every ${state.interval}s`],
     ]);
+    $("settings-history").hidden = !(s.history && s.history.enabled);
     const theme = document.documentElement.dataset.theme;
     document.querySelectorAll("input[name=theme]").forEach((r) => { r.checked = r.value === theme; });
     syncCountUi();
@@ -2598,6 +2615,17 @@
     station: () => state.station,
     homeStation: () => state.home && state.home.home_station,
     workStation: () => state.home && state.home.work_station,
+  });
+  HistoryPage.init({
+    api, esc, chip, enter, leave, serverNow,
+    tz: () => state.tz,
+    // "My lines": your commute's lines: those serving both home and work (just home's with no work set).
+    myRoutes: () => {
+      const routes = (id) => ((id && state.stationById.get(id)) || {}).routes || [];
+      const home = routes(state.home && state.home.home_station), work = routes(state.home && state.home.work_station);
+      const both = home.filter((r) => work.includes(r));
+      return both.length ? both : home;
+    },
   });
   CTA.init({
     api, esc, chip, enter, toast, putJson, fmtTime, fmtDateTime, bigTime, untilText, serverNow, lineView, lineViewToggle, runningRow,

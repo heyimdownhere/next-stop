@@ -108,3 +108,11 @@ def test_history_page_api(tracker, tmp_path, monkeypatch):  # noqa: F811
     t = c.get("/api/history/train", params={"route": "L1", "train": "101", "days": 30}).json()
     assert len(t["runs"]) == 10 and t["summary"]["on_time_pct"] == 90.0 and t["route_short"]
     assert c.get("/api/history/train", params={"route": "L1", "train": "1'1"}).status_code == 422
+
+
+def test_the_history_page_is_part_of_the_app(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    page = TestClient(app).get("/").text
+    assert 'id="history-page"' in page and 'id="settings-history"' in page
+    assert 'src="history.js?v=' in page          # versioned, so phones cache it like the rest
