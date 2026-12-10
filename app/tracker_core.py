@@ -66,6 +66,9 @@ class TrackerCore:
         self._last_rt_poll: float | None = None
         # Monotonic time of the last successful alerts fetch (see ALERTS_INTERVAL).
         self._last_alerts_fetch: float | None = None
+        # Feed name -> failed fetches in a row: a failing feed is logged when it
+        # starts failing and when it recovers, not on every poll.
+        self._feed_failures: dict[str, int] = {}
         # trip_id -> GPS-based estimate for trains with a position but no trip update.
         self._gps: dict[str, dict] = {}
         # Which way each vehicle is actually travelling, worked out from its own
@@ -286,8 +289,15 @@ class TrackerCore:
             msg = await asyncio.to_thread(rtp.parse_feed, r.content)
         except Exception as exc:
             st.error = str(exc) or exc.__class__.__name__
-            log.warning("Realtime feed %s failed: %s", name, st.error)
+            failures = self._feed_failures[name] = self._feed_failures.get(name, 0) + 1
+            if failures == 1:
+                log.warning("Realtime feed %s failing: %s (logged again when it recovers)", name, st.error)
+            else:
+                log.debug("Realtime feed %s failed again (%d in a row): %s", name, failures, st.error)
             return None
+        if failures := self._feed_failures.pop(name, 0):
+            log.warning("Realtime feed %s recovered after %d failed fetch%s",
+                        name, failures, "" if failures == 1 else "es")
         st.last_success = time.time()
         st.error = None
         st.entities = len(msg.entity)

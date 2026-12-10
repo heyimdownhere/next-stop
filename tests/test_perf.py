@@ -69,3 +69,25 @@ def test_unchanged_alerts_are_not_rewritten_every_fetch(tracker, tmp_path):  # n
     rows = {r["alert_id"]: r for r in h._query("SELECT * FROM alerts_log")}
     assert rows["a1"]["first_seen"] == t0 and rows["a1"]["last_seen"] == t0 + ALERT_REFRESH
     assert rows["a2"]["description"] == "Now 20 minutes" and rows["a2"]["last_seen"] == t0 + 360
+
+
+def test_a_failing_feed_is_logged_when_it_fails_and_when_it_recovers(tracker, monkeypatch, caplog):  # noqa: F811
+    class Client:
+        def __init__(self):
+            self.status = [500, 500, 500, 200]
+
+        async def get(self, *a, **k):
+            import httpx2 as httpx
+            code = self.status.pop(0)
+            request = httpx.Request("GET", "https://example.invalid/positions")
+            return httpx.Response(code, content=_feed().SerializeToString(), request=request)
+
+    tracker._client = Client()
+    with caplog.at_level("WARNING", logger="app.tracker_core"):
+        for _ in range(4):
+            asyncio.run(tracker._fetch_feed("positions"))
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 2, lines
+    assert lines[0].startswith("Realtime feed positions failing")
+    assert lines[1] == "Realtime feed positions recovered after 3 failed fetches"
+    assert tracker.rt.status["positions"].error is None
