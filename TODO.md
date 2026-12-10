@@ -24,7 +24,7 @@ Over the first days and weeks:
 - [ ] Compare a delayed train's predictions with Metra's own app.
 - [x] **Tracking** badge (GPS-based delay) seen on real trains (e.g. ME #227, ~42 min late, Nov 10).
 - [ ] After about a week, on-time history lines ("90% on time · avg 3 min late") should start appearing. Check that they look sensible.
-- [ ] railsmaps.com: check its license. If reuse is allowed, add it as a basemap in `web/map.js`; otherwise drop it.
+- [x] railsmaps.com: check its license. If reuse is allowed, add it as a basemap in `web/map.js`; otherwise drop it. **Dropped** (checked Dec 10 2026): its Terms & License page (railsmaps.com/terms, section 7) says not to "point another site, application or service at these tile servers" or bulk-download its tiles, and its styling isn't openly licensed. Only its OpenStreetMap data is open (ODbL), and the app already has OSM via the self-hosted map and the OpenRailwayMap tracks overlay.
 
 - [ ] Settings page (gear button): hide the From/Going-to boxes; alerts as a 🔔 bell (default; number = new alerts, red if on your lines), a banner, or off. Check on your phone.
 - [ ] After updating, reopen the app twice: the second open should be noticeably quicker (scripts now come from the phone's cache).
