@@ -206,10 +206,12 @@ class History(SqliteStore):
         return {key: _summarize(g) for key, g in groups.items()}
 
     def station_reliability(self, stop_ids: list[str], days: int, hhmm_fn) -> list[dict]:
-        """On-time stats for every scheduled departure seen at a station."""
+        """On-time stats for every scheduled departure seen at a station. Shares
+        departure_stats' cache: the answer is worked out from every row of
+        `days` days, and a few minutes old changes nothing."""
         out = [
             {"route_id": route, "scheduled_time": hhmm, "destination": headsign, "day_type": dt, **stats}
-            for (route, hhmm, headsign, dt), stats in self._grouped_stats(stop_ids, days, hhmm_fn).items()
+            for (route, hhmm, headsign, dt), stats in self.departure_stats(stop_ids, days, hhmm_fn).items()
         ]
         out.sort(key=lambda x: (x["day_type"], x["scheduled_time"], x["route_id"] or ""))
         return out

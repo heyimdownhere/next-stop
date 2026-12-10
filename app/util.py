@@ -18,6 +18,8 @@ import pickle
 import re
 import threading
 import time
+from datetime import datetime, tzinfo
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -135,6 +137,25 @@ def load_cache_file(path: Path, classes: Iterable[type], extra: set[tuple[str, s
 
 
 # ---- caches ------------------------------------------------------------------------
+@lru_cache(maxsize=8)
+def hhmm_in(tz: tzinfo) -> Callable[[float], str]:
+    """A function giving the local "HH:MM" of a timestamp in `tz`, for the
+    history stats, which convert every row they read. The UTC offset is worked
+    out once per hour of clock time: clocks only change on the hour (US
+    zones change at 2 AM local, which is a whole UTC hour)."""
+
+    @lru_cache(maxsize=20000)
+    def offset(hour: int) -> int:
+        off = datetime.fromtimestamp(hour * 3600, tz).utcoffset()
+        return int(off.total_seconds()) if off else 0
+
+    def hhmm(ts: float) -> str:
+        local = int(ts) + offset(int(ts // 3600))
+        return f"{local // 3600 % 24:02d}:{local // 60 % 60:02d}"
+
+    return hhmm
+
+
 class TTLCache:
     """Values that are reused for `ttl` seconds. Old entries are dropped once
     there are more than `max_items`."""

@@ -22,8 +22,12 @@ from typing import Iterator
 from .cta_schedule import SERVICE_DAY_START, TZ, local_hour, service_date, service_day_span
 from .history import day_type
 from .sqlite_store import SqliteStore
+from .util import TTLCache
 
 log = logging.getLogger(__name__)
+
+# How long a station's history page (station_stats) is reused, in seconds.
+STATION_STATS_TTL = 900
 
 LONG_WAIT_FACTOR = 2
 LONG_WAIT_EXTRA = 5 * 60   # seconds
@@ -83,6 +87,7 @@ class CtaHistory(SqliteStore):
     def __init__(self, path: Path, retention_days: int):
         super().__init__(path, retention_days)
         self._group_ids: dict[str, int] = {}
+        self._station_cache = TTLCache(STATION_STATS_TTL, max_items=128)
 
     def _migrate(self, db: sqlite3.Connection, version: int) -> None:
         columns = {r[1] for r in db.execute("PRAGMA table_info(arrivals)")}
@@ -212,7 +217,15 @@ class CtaHistory(SqliteStore):
         return self.board_stats(station, hour, kind, days, now, hour_fn).get(gkey)
 
     def station_stats(self, station: str, days: int, hour_fn=local_hour) -> list[dict]:
-        """Per group, day type and hour: regularity at a station."""
+        """Per group, day type and hour: regularity at a station. Cached for
+        STATION_STATS_TTL: it reads every departure of `days` days."""
+        key = (station, days, hour_fn)
+        cached = self._station_cache.get(key)
+        if cached is None:
+            cached = self._station_cache.put(key, self._station_stats(station, days, hour_fn))
+        return cached
+
+    def _station_stats(self, station: str, days: int, hour_fn) -> list[dict]:
         groups: dict[tuple, list] = {}
         for r in self._station_rows(station, time.time() - days * 86400):
             groups.setdefault((r["gkey"], day_type(r["service_date"]), hour_fn(r["t"])), []).append(r)

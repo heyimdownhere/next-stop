@@ -91,3 +91,54 @@ def test_a_failing_feed_is_logged_when_it_fails_and_when_it_recovers(tracker, mo
     assert lines[0].startswith("Realtime feed positions failing")
     assert lines[1] == "Realtime feed positions recovered after 3 failed fetches"
     assert tracker.rt.status["positions"].error is None
+
+
+def test_hhmm_in_matches_datetime_across_clock_changes():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.util import hhmm_in
+
+    tz = ZoneInfo("America/Chicago")
+    hhmm = hhmm_in(tz)
+    assert hhmm_in(tz) is hhmm   # one per time zone
+    for start in (datetime(2026, 3, 7, 12, tzinfo=tz), datetime(2026, 10, 31, 12, tzinfo=tz)):
+        t0 = int(start.timestamp())
+        for ts in range(t0, t0 + 2 * 86400, 7 * 60 + 13):   # through each clock change
+            assert hhmm(ts) == datetime.fromtimestamp(ts, tz).strftime("%H:%M"), ts
+
+
+def _counting_queries(store, monkeypatch):
+    queries = []
+    real = store._query
+    monkeypatch.setattr(store, "_query", lambda *a, **k: queries.append(a[0]) or real(*a, **k))
+    return queries
+
+
+def test_metra_station_history_is_cached(tmp_path, monkeypatch):
+    h = History(tmp_path / "h.db", 30)
+    h.open()
+    import time
+    sched = int(time.time()) - 3600
+    h.record_observations([("2026-12-10", "t1", "A", "L1", "Central", 1, sched, sched + 120, 120, False, None)])
+    queries = _counting_queries(h, monkeypatch)
+    hhmm = lambda ts: "08:00"  # noqa: E731
+    first = h.station_reliability(["A"], 30, hhmm)
+    assert h.station_reliability(["A"], 30, hhmm) == first and first[0]["observations"] == 1
+    h.departure_stats(["A"], 30, hhmm)        # the board's stats share the cache
+    assert len(queries) == 1
+    h.station_reliability(["A"], 7, hhmm)     # other days: asked again
+    assert len(queries) == 2
+
+
+def test_cta_station_history_is_cached(tmp_path, monkeypatch):
+    from app.cta_history import CtaHistory
+
+    h = CtaHistory(tmp_path / "c.db", 30)
+    h.open()
+    queries = _counting_queries(h, monkeypatch)
+    assert h.station_stats("40380", 30) == h.station_stats("40380", 30)
+    assert len(queries) == 1
+    h.station_stats("40380", 14)
+    h.station_stats("41320", 30)
+    assert len(queries) == 3
