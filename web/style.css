@@ -1156,3 +1156,4 @@ body.sys-cta .find-chip, body.sys-cta .find-out { display: none; }
   .find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 .board-actions .home-btn { min-height: 25px; }  /* icon-only chips as tall as the others */
+#board-updated.offline { color: var(--minor); font-weight: 600; }

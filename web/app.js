@@ -114,8 +114,12 @@
     const r = await fetch(path, { cache: "no-store" });
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
     const data = await r.json();
-    // Countdowns use the server's clock, not the phone's (which may be off).
-    if (data && typeof data.generated_at === "number") {
+    // No connection: the service worker (sw.js) answered with the last copy it kept.
+    const cachedAt = Number(r.headers.get("X-SW-Cached-At")) || 0;
+    if (cachedAt && data && typeof data === "object" && !Array.isArray(data)) data.offline_at = cachedAt / 1000;
+    // Countdowns use the server's clock, not the phone's (which may be off); an old copy's
+    // clock would stop them, so it doesn't count.
+    if (!cachedAt && data && typeof data.generated_at === "number") {
       state.clockOffset = data.generated_at - Date.now() / 1000;
     }
     return data;
@@ -1233,6 +1237,14 @@
     $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
     $("data-line").hidden = false;
     if (d.tab !== "timetable") announceFirst(d);
+    $("board-updated").classList.toggle("offline", !!d.offline_at);
+    if (d.offline_at) {
+      const note = `Offline — last updated ${fmtTime(d.offline_at)}`;
+      $("board-updated").textContent = note;
+      $("data-line").textContent = `${note}. ${$("data-line").textContent}`;
+    }
+    // An old copy (offline): leave out the trains that have gone since.
+    if (d.offline_at && Array.isArray(d.departures)) d.departures = d.departures.filter((r) => r.time > now - 60);
     if (d.tab === "timetable") { renderTimetable(d, now, from); return; }
     if (!d.departures.length) {
       $("board-list").innerHTML = "";
@@ -2487,6 +2499,12 @@
       const errs = Object.entries(s.feeds || {}).filter(([, f]) => f.error).map(([n, f]) => `${n}: ${f.error}`);
       pill.title = errs.join("\n") || "Waiting for realtime data; showing schedule.";
     }
+    if (s.offline_at) {
+      pill.classList.remove("live");
+      pill.classList.add("warn");
+      pill.textContent = "Offline";
+      pill.title = `No connection: showing what was last loaded, at ${fmtTime(s.offline_at)}.`;
+    }
     $("data-version").textContent = s.static_version ? `Schedule version: ${s.static_version}.` : "";
     if (s.static_loaded && state.stations.length) refreshProfile();
     mapView.setMapStatus(s.map);
@@ -2623,4 +2641,18 @@
   });
   applyView();
   boot().catch((e) => { console.error(e); showEmpty("Something went wrong loading the app. Reload to retry."); });
+
+  // ---------- offline app shell (sw.js) ----------
+  // Its version follows the versioned addresses of this page's files, so a new release
+  // installs a new worker (which drops the old copies) without any build step.
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    const stamps = [...document.querySelectorAll("script[src], link[href]")]
+      .map((el) => el.getAttribute("src") || el.getAttribute("href"))
+      .filter((u) => /[?&]v=|@[0-9a-f]+\//.test(u)).join("|");
+    let h = 0;
+    for (let i = 0; i < stamps.length; i++) h = (Math.imul(h, 31) + stamps.charCodeAt(i)) >>> 0;
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register(`sw.js?v=${h.toString(16)}`).catch((e) => console.warn("Service worker:", e));
+    });
+  }
 })();
