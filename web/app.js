@@ -113,8 +113,12 @@
     return r;
   }
 
+  // Live answers skip the browser's cache. The ones that only change with the
+  // schedule (stations, line shapes: STATIC_API) are kept and revalidated: the
+  // server answers an empty 304 while its ETag still matches.
+  const STATIC_API = /^\/api\/(?:cta\/)?(?:stations|lines)$/;
   async function api(path) {
-    const r = await fetch(path, { cache: "no-store" });
+    const r = await fetch(path, { cache: STATIC_API.test(path) ? "no-cache" : "no-store" });
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
     // With no connection the service worker (sw.js) answers with the copy it
     // saved, marked with when (ms).
