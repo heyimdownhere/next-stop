@@ -9,7 +9,9 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+  <!-- The map's styles: fetched without holding up the page (media="print"), and
+       switched on by map.js when it makes the map. -->
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css" media="print" id="maplibre-css">
   <link rel="stylesheet" href="style.css">
   <script>
     // Apply saved theme before first paint to avoid a flash.

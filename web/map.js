@@ -818,15 +818,28 @@
   // the newest.
   let library = null;
   function loadLibrary() {
-    if (window.maplibregl) return Promise.resolve();
     if (!library) {
       const tpl = document.getElementById("maplibre-src");
       const el = tpl && tpl.content.querySelector("script[src]");
-      library = el ? import(new URL(el.getAttribute("src"), document.baseURI).href)
+      const code = window.maplibregl ? Promise.resolve()
+        : el ? import(new URL(el.getAttribute("src"), document.baseURI).href)
         : Promise.reject(new Error("no #maplibre-src in the page"));
+      library = Promise.all([code, mapStyles()]);
       library.catch(() => { library = null; });
     }
     return library;
+  }
+  // MapLibre's stylesheet comes in with the page as media="print" (so it doesn't hold
+  // up the first paint); here it's switched on, and waited for if it's still loading.
+  function mapStyles() {
+    const link = document.getElementById("maplibre-css");
+    if (!link) return Promise.resolve();
+    link.media = "all";
+    if (link.sheet) return Promise.resolve();
+    return new Promise((resolve) => {
+      link.addEventListener("load", resolve, { once: true });
+      link.addEventListener("error", resolve, { once: true });  // the map still works, just plainer
+    });
   }
 
   const LATEST_ONLY = new Set(["setLines", "setStations", "updateTrains", "setMapStatus", "setPlaces", "resize",
