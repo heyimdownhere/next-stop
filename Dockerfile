@@ -25,8 +25,16 @@ COPY requirements-lock.txt ./
 # Every package file's hash is checked against the lock: a file replaced on PyPI can't get in.
 # pip itself is then removed: the app never uses it, and it carries its own copies of
 # other libraries (urllib3, msgpack, setuptools) that security scans flag.
+# The compiled modules' debug symbols are stripped (only symbols for debuggers: the
+# code is unchanged; uvloop alone goes from 15.8 MB to 1.9 MB, ~14 MB in all).
+# binutils (for `strip`) is installed for this step only and removed in the same layer.
 RUN pip install --no-cache-dir --require-hashes -r requirements-lock.txt \
- && pip uninstall -y pip
+ && pip uninstall -y pip \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends binutils \
+ && find /usr/local/lib/python3*/site-packages -name '*.so' -exec strip --strip-debug {} + \
+ && apt-get purge -y --auto-remove binutils \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY app ./app
