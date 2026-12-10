@@ -60,7 +60,7 @@ Over the first days and weeks:
 - [x] **Show trains that skip your stop** on the board, crossed out with "Skips <station>", instead of leaving them out.
 - [ ] **Install as an Android app:** give the server an https address with Tailscale (`tailscale serve --bg --https=8443 8080`, MagicDNS + HTTPS certificates on; see README), then Chrome → Install app. Check the icon and launch colours in light mode.
 
-- [ ] Offline app shell (service worker): opens instantly even with no signal and shows the last board, marked as old.
+- [x] Offline app shell (service worker, `web/sw.js`): opens instantly even with no signal and shows the last board, marked **Offline** with the time it was saved. Needs the https address (browsers only allow service workers there). Check on your phone: open it once on https, turn on flight mode, open it again.
 
 - [ ] **Wall-display mode** (`/?kiosk`): only the current commute board in large type, for a tablet by the door.
 - [ ] A small history page with charts (per-train on-time trend, worst days).

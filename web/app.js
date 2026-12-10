@@ -113,12 +113,52 @@
   async function api(path) {
     const r = await fetch(path, { cache: "no-store" });
     if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+    // With no connection the service worker (sw.js) answers with the copy it
+    // saved, marked with when (ms).
+    const savedAt = Number(r.headers.get("x-saved-at")) || 0;
+    setOffline(savedAt);
     const data = await r.json();
     // Countdowns use the server's clock, not the phone's (which may be off).
-    if (data && typeof data.generated_at === "number") {
+    // A saved answer's clock is old, so it's left out.
+    if (!savedAt && data && typeof data.generated_at === "number") {
       state.clockOffset = data.generated_at - Date.now() / 1000;
     }
     return data;
+  }
+
+  // ---------- offline: the last board, saved on this phone ----------
+  state.savedAt = null;  // ms: when the oldest saved answer on screen was saved; null when online
+  function setOffline(savedAt) {
+    const was = state.savedAt;
+    state.savedAt = savedAt ? Math.min(was || savedAt, savedAt) : null;
+    if (was !== state.savedAt) showOffline();
+  }
+  function showOffline() {
+    const el = $("offline-note");
+    el.hidden = !state.savedAt;
+    if (state.savedAt) {
+      const at = state.savedAt / 1000;
+      const when = Date.now() / 1000 - at > 12 * 3600 ? fmtDateTime(at) : fmtTime(at);
+      el.textContent = `No connection. Showing trains saved at ${when}; times may have changed.`;
+      const pill = $("mode-pill");
+      pill.classList.remove("live");
+      pill.classList.add("warn");
+      pill.textContent = "Offline";
+      pill.title = `No connection to the server. Saved at ${when}.`;
+    } else if (state.status) {
+      refreshStatus();  // back online: the pill says Live again
+    }
+  }
+  // The app opens instantly next time, even with no signal (https only:
+  // browsers allow service workers on secure addresses and localhost).
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then((reg) => {
+        // Files loaded before the worker was in charge (the first visit): save them too.
+        const urls = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith(location.origin));
+        if (reg.active) reg.active.postMessage({ type: "save", urls });
+      }).catch((e) => console.warn("Offline start unavailable:", e));
+    });
   }
   const serverNow = () => Date.now() / 1000 + (state.clockOffset || 0);
 
@@ -1181,10 +1221,12 @@
   }
 
   function renderBoardInner() {
-    const d = state.departures;
+    let d = state.departures;
     renderBoardNotice();
     if (!d) return;
     const now = serverNow();
+    // A saved board (no connection): trains that have left by now are gone.
+    if (state.savedAt && Array.isArray(d.departures)) d = { ...d, departures: d.departures.filter((r) => r.time >= now - 60) };
     if (d.kind === "line") { renderLineTimetable(d, now); return; }
     const from = d.station ? d.station.name : "";
     const tag = viewTag();
@@ -2393,7 +2435,7 @@
 
   // ---------- status ----------
   async function refreshStatus() {
-    try { state.status = await api("/api/status"); } catch (e) { return false; }
+    try { state.status = await api("/api/status"); state.unreachable = false; } catch (e) { state.unreachable = !(e.message || "").includes("HTTP"); return false; }
     const s = state.status;
     if (s.timezone !== state.tz) { state.tz = s.timezone; timeFmt = null; dateTimeFmt = null; }
     state.interval = Math.max(30, s.realtime_interval || 30);
@@ -2424,6 +2466,7 @@
     if (!$("map-head").hidden && state.stations.length) renderMapHead();
     if (!$("tt-head").hidden) renderTtHead();
     if (CTA.active()) CTA.updatePill();
+    if (state.savedAt) showOffline();  // the pill says Offline, not what the saved status said
     return s.static_loaded;
   }
 
@@ -2450,7 +2493,8 @@
     let pending = fetchAll();
     if (!(await refreshStatus())) {
       while (!(await refreshStatus())) {
-        showEmpty("Downloading Metra schedule… this takes a few seconds on first start.");
+        showEmpty(state.unreachable ? "Can't reach the Next Stop server. Check your connection; retrying…"
+          : "Downloading Metra schedule… this takes a few seconds on first start.");
         await new Promise((r) => setTimeout(r, 3000));
       }
       pending = fetchAll();
@@ -2524,6 +2568,7 @@
     hidePickers: () => $("hide-pickers-btn").click(),
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead,
     tab: () => state.tab,
+    savedAt: () => state.savedAt,
     selectedTrip: () => state.selectedTrip,
     pickersShown: () => state.tab === "timetable" || view.pickers !== "hide" || pickersOpen,
     setAlerts: (list) => { state.alerts = list; renderAlerts(); },

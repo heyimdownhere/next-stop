@@ -192,7 +192,8 @@
     const src = (shown && shown.source) || (st.trains && st.trains.source);
     const error = shown && shown.error;
     pill.classList.remove("live", "warn");
-    if (src === "live") { pill.textContent = "Live"; pill.classList.add("live"); pill.title = "Live from CTA Train Tracker"; }
+    if (host.savedAt()) { pill.textContent = "Offline"; pill.classList.add("warn"); pill.title = "No connection to the server; showing saved trains."; }
+    else if (src === "live") { pill.textContent = "Live"; pill.classList.add("live"); pill.title = "Live from CTA Train Tracker"; }
     else if (src) {
       pill.textContent = "Schedule only";
       pill.title = error ? `CTA live data unavailable: ${error}` : "No CTA key on the server; showing the schedule.";

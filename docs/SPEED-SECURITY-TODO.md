@@ -121,4 +121,4 @@ The app is meant for a home network or Tailscale, with no login. These items kee
 - [x] Metra's `_read_csv` (`static_gtfs.py`) loads every `stop_times` row into a list of dicts before using any. Reading row by row, as the CTA parser does, lowers peak memory during a schedule update.
 - [x] `_snap_to_shape` (`tracker_map.py:93`) checks every point of the line's shape for each train. That's fine today because the train list is cached for 10 s. If shapes get more detailed, remember each train's last segment and search near it.
 - [x] `BaseMap._open` checks the map file's timestamp on every tile request. Checking at most once a second would save a system call per tile.
-- [ ] **Not done:** a service worker for an instant, offline start. It's a new feature rather than a fix, and stays in TODO.md "Ideas".
+- [x] *Done later (TODO.md "Ideas"):* a service worker for an instant, offline start (`web/sw.js`).

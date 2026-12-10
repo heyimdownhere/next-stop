@@ -441,6 +441,11 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .55); }
   margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; font: inherit; font-size: 13px; color: var(--text);
   border: 1px solid color-mix(in srgb, #e8930c 55%, var(--border)); background: color-mix(in srgb, #e8930c 10%, var(--panel-2));
 }
+/* No connection: the board is the copy saved on this phone. */
+.offline-note {
+  margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; font-size: 13px;
+  color: var(--warn-text); background: var(--warn-bg); border: 1px solid var(--warn-border);
+}
 .board-notice .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-notice .badge { flex: none; }
 .board-notice .more { flex: none; color: var(--muted); font-size: 12px; }

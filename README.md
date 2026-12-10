@@ -180,6 +180,7 @@ In ⚙ Settings → Stop alerts → Commute, per device, through the same ntfy t
 ### Under the hood
 
 - **Works anywhere.** Phones, tablets and desktops, in dark and light mode, and installable to your home screen.
+- **Opens with no signal.** On the https address (below) the app keeps itself and the last trains it showed on the phone. With no connection it opens straight away on that saved board, marked **Offline** with the time it was saved; trains that have left are dropped. It waits at most 3 s for a slow network before showing the saved copy, then updates when the network answers. Nothing is sent anywhere: the copy stays in the browser.
 - **Schedule-only mode.** Without `METRA_API_TOKEN`, everything runs from the published schedule and train positions are estimated along the tracks. Add the key and the app switches to live data.
 - **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, kept for `HISTORY_DAYS` (default 365), with on-time stats and CSV export.
 - **Home Assistant.** `/api/now` gives the right trip for the time of day, ready for a weekday-morning phone notification ([below](#home-assistant-morning-train-notification)).
@@ -218,7 +219,7 @@ GitHub builds and publishes a ready-to-run image (`ghcr.io/heyimdownhere/next-st
 
 **Using it away from home:** put the server on a private network such as Tailscale or WireGuard. Don't port-forward the app to the internet: it has no login.
 
-**An https address with Tailscale** (needed for Find my train, and for installing the app on a phone): in the Tailscale admin console's DNS page turn on MagicDNS and **HTTPS Certificates** (this publishes the machine's name in public certificate logs). Then, where Tailscale runs on the server:
+**An https address with Tailscale** (needed for Find my train, for opening with no signal, and for installing the app on a phone): in the Tailscale admin console's DNS page turn on MagicDNS and **HTTPS Certificates** (this publishes the machine's name in public certificate logs). Then, where Tailscale runs on the server:
 
 ```sh
 tailscale serve --bg --https=8443 8080     # 8080 = the app's port on the server
@@ -272,7 +273,7 @@ While the map is still downloading, or if the download failed, the map options f
 
 ## Phone data use
 
-- Responses are gzip-compressed. Scripts are cached by the phone and only downloaded again after an update (the map library is about 276 KB once).
+- Responses are gzip-compressed. Scripts are cached by the phone and only downloaded again after an update (the map library is about 276 KB once). On the https address they're also kept for offline starts, along with the last 40 train answers (a few hundred KB).
 - The train list is about 3 KB every 30 s. The app stops refreshing when it's in the background or the phone is locked.
 - The **Timetable** tab doesn't load the map or train positions at all.
 - Map tiles are cached and only cover what's on screen. 3D buildings add the most; turn them off in the map settings if data matters.
