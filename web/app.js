@@ -382,8 +382,14 @@
     if (state.selectedTrip === trip) return;
     state.selectedTrip = trip;
     markBoardSelection(false);
-    const onMap = mapView.selectTrip(trip, li.dataset.route);
-    if (!onMap) {
+    selectOnMap(trip, li.dataset.route);
+  }
+  // Pick a train out on the map. If the map has been off screen, its trains are
+  // fetched first, so a running train isn't taken for one that hasn't started.
+  async function selectOnMap(trip, route) {
+    if (trainsOld()) await refreshTrains(true);
+    if (state.selectedTrip !== trip) return;
+    if (!mapView.selectTrip(trip, route)) {
       const note = $("map-note");
       note.textContent = "That train isn't running yet; its line is highlighted";
       note.hidden = false;
@@ -414,9 +420,31 @@
     return dest && (!focus || onTrip(focus)) ? dest : null;
   }
 
-  async function refreshTrains() {
-    if (CTA.active()) return CTA.refreshTrains();
+  // Train positions are only for the map: while it's off screen (on a phone it's
+  // below the board) they aren't asked for, and scrolling to it catches up at once.
+  state.mapOnScreen = true;  // until the observer below says otherwise
+  state.trainsAt = 0;        // ms: when train positions were last asked for
+  state.trainsStale = false; // a refresh was skipped since
+  // Whether to ask for train positions now (force: even with the map off screen).
+  function trainsWanted(force) {
+    if (!force && !state.mapOnScreen) { state.trainsStale = true; return false; }
+    state.trainsAt = Date.now();
+    state.trainsStale = false;
+    return true;
+  }
+  const trainsOld = () => state.trainsStale || Date.now() - state.trainsAt > state.interval * 1000;
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((entries) => {
+      const was = state.mapOnScreen;
+      state.mapOnScreen = entries[entries.length - 1].isIntersecting;
+      if (state.mapOnScreen && !was && state.stations.length && trainsOld()) refreshTrains();
+    }).observe(document.querySelector(".map-wrap"));
+  }
+
+  async function refreshTrains(force = false) {
+    if (CTA.active()) return CTA.refreshTrains(force);
     if (mapHidden()) return;  // timetable only: no train positions needed
+    if (!trainsWanted(force)) return;
     let data;
     const dest = mapTripDest();
     updateClear();
@@ -1386,11 +1414,7 @@
   function pickTrain(trip, route) {
     if (mapHidden() || state.selectedTrip === trip) return;
     state.selectedTrip = trip;
-    if (!mapView.selectTrip(trip, route)) {
-      const note = $("map-note");
-      note.textContent = "That train isn't running yet; its line is highlighted";
-      note.hidden = false;
-    }
+    selectOnMap(trip, route);
     renderBoard();
   }
 
@@ -2610,8 +2634,9 @@
     }
     if (state.dest && !state.stationById.has(state.dest)) state.dest = null;
     toPicker.sync();
+    // selectStation asks for the board and the map's trains.
     if (state.station && state.stationById.has(state.station)) selectStation(state.station, { pan: false });
-    else { state.station = null; refreshDepartures(); }
+    else { state.station = null; refreshDepartures(); refreshTrains(); }
     // The board comes first; the map gets its data right after.
     mapView.setStations(stations);
     if (!$("map-head").hidden) renderMapHead();
@@ -2620,23 +2645,40 @@
     if (state.linesGeo && !CTA.active()) mapView.setLines(state.linesGeo);
     // Open the map framed on your commute rather than the whole system.
     if (!CTA.active()) syncMapPlaces().then(() => mapView.fitPlaces(false));
-    refreshTrains();
     refreshAlerts();
     CTA.start();
 
     // Poll only while the app is on screen: a hidden tab or locked phone
-    // uses no data. Coming back refreshes immediately.
-    const tick = () => { refreshTrains(); refreshDepartures(); refreshAlerts(); };
-    let timers = [];
+    // uses no data. Coming back refreshes immediately. (cta.js polls the CTA side.)
+    const tick = () => { if (!CTA.active()) { refreshTrains(); refreshDepartures(); refreshAlerts(); } };
+    // Ask just after the server's own poll of Metra (every realtime_interval, plus
+    // a quarter second), so each answer carries the newest data instead of data up
+    // to one interval old. Without live data (schedule only), every interval.
+    const nextTickMs = () => {
+      const f = state.status && state.status.feeds && state.status.feeds.tripupdates;
+      if (!f || !f.last_attempt) return state.interval * 1000;
+      const period = state.interval + 0.25;
+      // The server has the new data a little after it asks: as long as Metra took last time, plus 2 s.
+      const took = f.last_success >= f.last_attempt ? Math.min(f.last_success - f.last_attempt, 6) : 0;
+      let wait = (f.last_attempt + took + 2 - serverNow()) % period;
+      if (wait < 0) wait += period;
+      if (wait < 5) wait += period;  // that one was just asked for: the next
+      return wait * 1000;
+    };
+    let timers = [], tickTimer = null;
+    const scheduleTick = () => {
+      clearTimeout(tickTimer);
+      tickTimer = setTimeout(() => { tick(); scheduleTick(); }, nextTickMs());
+    };
     const start = () => {
       timers.forEach(clearInterval);
+      scheduleTick();
       timers = [
-        setInterval(tick, state.interval * 1000),
         setInterval(renderBoard, 15000),  // keep "minutes until" current between polls
         setInterval(refreshStatus, 60000),
       ];
     };
-    const stop = () => { timers.forEach(clearInterval); timers = []; };
+    const stop = () => { timers.forEach(clearInterval); timers = []; clearTimeout(tickTimer); };
     start();
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
@@ -2671,7 +2713,7 @@
   });
   CTA.init({
     api, esc, chip, enter, toast, putJson, fmtTime, fmtDateTime, bigTime, untilText, serverNow, lineView, lineViewToggle, runningRow,
-    boardCount: () => boardCount(), mapTrainsAll: () => view.mapTrains === "all", updateClear: () => updateClear(), openCommute: () => openCommute(),
+    boardCount: () => boardCount(), mapTrainsAll: () => view.mapTrains === "all", trainsWanted, updateClear: () => updateClear(), openCommute: () => openCommute(),
     hidePickers: () => $("hide-pickers-btn").click(),
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead,
     tab: () => state.tab,

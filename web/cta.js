@@ -117,8 +117,9 @@
       if (id === st.station) st.timetable = d;
     } catch (e) { console.warn(e); }
   }
-  async function refreshTrains() {
-    if (!st.active || host.tab() === "timetable") return;
+  // force: even with the map off screen (see trainsWanted in app.js).
+  async function refreshTrains(force = false) {
+    if (!st.active || host.tab() === "timetable" || !host.trainsWanted(force)) return;
     let d;
     try { d = await host.api("/api/cta/trains"); } catch (e) { console.warn(e); return; }
     st.trains = d;
