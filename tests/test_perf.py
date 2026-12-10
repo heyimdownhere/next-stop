@@ -142,3 +142,31 @@ def test_cta_station_history_is_cached(tmp_path, monkeypatch):
     h.station_stats("40380", 14)
     h.station_stats("41320", 30)
     assert len(queries) == 3
+
+
+def test_static_files_are_compressed_off_the_event_loop_once(tmp_path, monkeypatch):
+    import gzip
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import web
+
+    (tmp_path / "big.js").write_text("let x = 1;\n" * 5000)
+    files = web.WebFiles(directory=tmp_path)
+    app = FastAPI()
+    app.mount("/", files)
+    threads = []
+    real = asyncio.to_thread
+
+    async def spy(fn, *a, **k):
+        threads.append(getattr(fn, "__name__", fn))
+        return await real(fn, *a, **k)
+
+    monkeypatch.setattr(web.asyncio, "to_thread", spy)
+    c = TestClient(app)
+    for _ in range(3):
+        r = c.get("/big.js", headers={"Accept-Encoding": "gzip"})
+        assert r.headers["content-encoding"] == "gzip" and r.text == "let x = 1;\n" * 5000
+    assert threads == ["_compress"]   # compressed once, in a worker thread
+    assert gzip.decompress(files._gz[str(tmp_path / "big.js")][1]) == r.content

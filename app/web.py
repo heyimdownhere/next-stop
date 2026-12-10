@@ -3,12 +3,14 @@ safety layers every response goes through."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import threading
 import time
@@ -163,15 +165,21 @@ class WebFiles(StaticFiles):
         self._gz: dict[str, tuple[int, bytes]] = {}
         self._gz_lock = threading.Lock()
 
-    def _compressed(self, file: str) -> bytes:
-        stamp = Path(file).stat().st_mtime_ns
-        hit = self._gz.get(file)
-        if hit is None or hit[0] != stamp:
-            with self._gz_lock:
-                hit = self._gz.get(file)
-                if hit is None or hit[0] != stamp:
-                    hit = self._gz[file] = (stamp, gzip.compress(Path(file).read_bytes(), 9, mtime=0))
+    def _compress(self, file: str, stamp: int) -> bytes:
+        """Compress a file into the in-memory copy. Runs in a worker thread:
+        the best level takes tens of milliseconds for the big scripts."""
+        with self._gz_lock:
+            hit = self._gz.get(file)
+            if hit is None or hit[0] != stamp:
+                hit = self._gz[file] = (stamp, gzip.compress(Path(file).read_bytes(), 9, mtime=0))
         return hit[1]
+
+    async def _compressed(self, file: str, stat: os.stat_result | None) -> bytes:
+        stamp = (stat or await asyncio.to_thread(os.stat, file)).st_mtime_ns
+        hit = self._gz.get(file)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        return await asyncio.to_thread(self._compress, file, stamp)
 
     async def get_response(self, path, scope):
         stamped = VENDOR_PATH.fullmatch(path.replace("\\", "/"))
@@ -188,7 +196,7 @@ class WebFiles(StaticFiles):
                 and b"gzip" in dict(scope["headers"]).get(b"accept-encoding", b"")):
             headers = {k: v for k, v in response.headers.items()
                        if k.lower() in ("cache-control", "etag", "last-modified", "content-security-policy")}
-            body = self._compressed(str(response.path))
+            body = await self._compressed(str(response.path), response.stat_result)
             # Already compressed: GZipMiddleware leaves it alone.
             return Response(body, media_type=response.media_type, headers={
                 **headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
