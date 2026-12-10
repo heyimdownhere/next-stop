@@ -294,7 +294,18 @@ class MapQueries(StationQueries):
                         "short_name": route["short_name"],
                         "color": route["color"],
                     },
-                    "geometry": {"type": "LineString", "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in coords]},
+                    "geometry": {"type": "LineString", "coordinates": _rounded_line(coords)},
                 })
         return {"type": "FeatureCollection", "features": features}
+
+
+def _rounded_line(coords) -> list[list[float]]:
+    """(lat, lon) points -> GeoJSON [lon, lat] to 5 decimals (about a metre, finer
+    than the map ever draws a line), leaving out points that round to the one before."""
+    out: list[list[float]] = []
+    for lat, lon in coords:
+        pt = [round(lon, 5), round(lat, 5)]
+        if not out or pt != out[-1]:
+            out.append(pt)
+    return out
 
