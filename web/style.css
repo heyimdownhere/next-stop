@@ -1150,10 +1150,9 @@ body.sys-cta .find-chip, body.sys-cta .find-out { display: none; }
 .map-wrap .maplibregl-ctrl-bottom-right, .map-wrap .maplibregl-ctrl-bottom-left { bottom: 14px; }
 .map-note { bottom: 46px; }
 .line-card { bottom: 18px; }
-/* Phones: the find chip is just its pin, so Home / Work and Metra's update time keep their room. */
-@media (max-width: 480px) {
-  .find-chip { padding-left: 8px; padding-right: 8px; }
-  .find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-}
+/* The find chip is just its pin (its name is for screen readers; the title and the panel
+   under the title say the rest), so Home / Work and Metra's update time keep their room. */
+.find-chip { padding-left: 8px; padding-right: 8px; }
+.find-chip .find-chip-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .board-actions .home-btn { min-height: 25px; }  /* icon-only chips as tall as the others */
 #board-updated.offline { color: var(--minor); font-weight: 600; }
