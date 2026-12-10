@@ -130,6 +130,8 @@ class Settings:
     port: int
     static_full_refresh_days: int = 7
     history_days: int = 365
+    # Per-stop detail is kept this long; after that only a summary per train and day.
+    history_detail_days: int = 90
     host: str = "0.0.0.0"
     home_station: str | None = None
     home_destination: str | None = None
@@ -189,6 +191,7 @@ class Settings:
             f"  STATIC_CHECK_INTERVAL {self.static_check_interval}s",
             "  STATIC_FULL_REFRESH   " + (f"every {self.static_full_refresh_days} days" if self.static_full_refresh_days else "off"),
             f"  HISTORY_DAYS          {self.history_days}" + (" (history off)" if self.history_days == 0 else ""),
+            f"  HISTORY_DETAIL_DAYS   {self.history_detail_days} (then one summary per train and day)",
             f"  HOME_STATION          {self.home_station or '(not set)'}",
             f"  HOME_DESTINATION      {self.home_destination or '(not set)'}",
             f"  WORK_STATION          {self.work_station or '(not set)'}",
@@ -270,6 +273,8 @@ def load_settings() -> Settings:
         host=_text_env("HOST", "0.0.0.0"),
         # Days of realtime history to keep in /config/history.db (0 disables).
         history_days=_int_env("HISTORY_DAYS", 365, 0, 3650, warnings),
+        # Per-stop detail for this many days (the board's on-time lines use 30), then daily summaries.
+        history_detail_days=_int_env("HISTORY_DETAIL_DAYS", 90, 31, 3650, warnings),
         home_station=_str_env("HOME_STATION"),
         home_destination=_str_env("HOME_DESTINATION"),
         work_station=_str_env("WORK_STATION"),

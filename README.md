@@ -187,7 +187,7 @@ Open `/?kiosk` (e.g. `http://<server>:8080/?kiosk`) on a tablet by the door: onl
 - **Works anywhere.** Phones, tablets and desktops, in dark and light mode, and installable to your home screen.
 - **Opens with no signal.** On the https address (below) the app keeps itself and the last trains it showed on the phone. With no connection it opens straight away on that saved board, marked **Offline** with the time it was saved; trains that have left are dropped. It waits at most 3 s for a slow network before showing the saved copy, then updates when the network answers. Nothing is sent anywhere: the copy stays in the browser.
 - **Schedule-only mode.** Without `METRA_API_TOKEN`, everything runs from the published schedule and train positions are estimated along the tracks. Add the key and the app switches to live data.
-- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, kept for `HISTORY_DAYS` (default 365), with on-time stats and CSV export.
+- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, with on-time stats and CSV export. The per-stop detail is kept for `HISTORY_DETAIL_DAYS` (default 90); each day is also summed up as one row per train (how late it reached the end of the line, the most it was late, cancelled or not), and those summaries and the alerts are kept for `HISTORY_DAYS` (default 365). That keeps a year of history to tens of MB instead of about 1 GB.
 - **Home Assistant.** `/api/now` gives the right trip for the time of day, ready for a weekday-morning phone notification ([below](#home-assistant-morning-train-notification)).
 - **Self-hosted map.** Map tiles, fonts and icons come from your server ([The map](#the-map)).
 
@@ -303,6 +303,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `WORK_DAYS` | `mon-fri` | Commute days, e.g. `mon-fri`, `mon,tue,thu`. Other days open on the home board. |
 | `TZ` | `America/Chicago` | Container time zone (logs). The app always uses Metra's Chicago time. |
 | `HISTORY_DAYS` | `365` | Days of Metra delay history to keep (0–3650). `0` disables history. |
+| `HISTORY_DETAIL_DAYS` | `90` | Days of per-stop detail to keep (31–3650); older days keep only one summary per train. `/api/history/station` and the CSV export only reach this far back. |
 | `REALTIME_INTERVAL` | `30` | Seconds between realtime polls (30–3600). Metra's minimum is 30. |
 | `STATIC_CHECK_INTERVAL` | `3600` | Seconds between checks for a new schedule (60–86400). Doesn't affect the 30-second train updates. |
 | `STATIC_FULL_REFRESH_DAYS` | `7` | Re-download the whole schedule this often even if Metra says it hasn't changed (0 turns it off). |
@@ -409,6 +410,8 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/commute?from=NAME&to=NAME&limit=3` | Commute summary for Home Assistant (ids or names, `limit` 1–20). |
 | `GET /api/lines` | GeoJSON of every line. |
 | `GET /api/history/station?station=ID&days=30` | On-time %, average and worst delay, and cancellations per scheduled departure. |
+| `GET /api/history/days?days=90[&routes=BNSF,UP-N]` | On-time %, late and cancelled trains day by day, the worst days, and totals (from the daily summaries). |
+| `GET /api/history/train?route=BNSF&train=1200&days=90` | One train day by day: minutes late at its last stop, worst delay, cancelled. |
 | `GET /api/history/alerts?days=30` | Every alert seen. |
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
 | `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |

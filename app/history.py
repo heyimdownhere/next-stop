@@ -3,17 +3,25 @@
 Records, per service day, the latest realtime prediction for every
 trip/stop pair (so the final value before a train leaves approximates what
 actually happened), cancellations, and every service alert seen.
+
+Each service day is also summed up as one row per train (train_days: how late
+it was at its last stop, the most it was late, whether it was cancelled). The
+per-stop detail is kept for `detail_days` (90 by default), the summaries and
+alerts for the whole retention period: a year of detail is about 1 GB, a year
+of summaries a few tens of MB.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Iterator
+from zoneinfo import ZoneInfo
 
 from .sqlite_store import SqliteStore
 from .util import TTLCache
@@ -54,7 +62,65 @@ CREATE TABLE IF NOT EXISTS alerts_log (
     PRIMARY KEY (alert_id, header)
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_seen ON alerts_log (last_seen);
+
+-- One row per train per service day, kept after the per-stop detail is gone.
+CREATE TABLE IF NOT EXISTS train_days (
+    service_date    TEXT    NOT NULL,
+    trip_id         TEXT    NOT NULL,
+    route_id        TEXT,
+    train           TEXT,             -- train number, e.g. "1200"
+    headsign        TEXT,
+    first_scheduled INTEGER,          -- epoch seconds: its first stop seen
+    stops           INTEGER NOT NULL, -- stops seen
+    late_stops      INTEGER NOT NULL, -- of those, left 6+ min late
+    max_delay       INTEGER,          -- seconds
+    end_delay       INTEGER,          -- seconds, at its last stop seen (usually the end of the line)
+    cancelled       INTEGER NOT NULL DEFAULT 0,  -- 1: every stop cancelled
+    PRIMARY KEY (service_date, trip_id)
+);
+CREATE INDEX IF NOT EXISTS idx_train_days_train ON train_days (route_id, train);
+-- Service days whose summary is final (the day and its after-midnight trains are over).
+CREATE TABLE IF NOT EXISTS summarized_days (service_date TEXT PRIMARY KEY);
 """
+
+UPSERT_TRAIN_DAY = """
+INSERT OR REPLACE INTO train_days
+    (service_date, trip_id, route_id, train, headsign, first_scheduled, stops, late_stops,
+     max_delay, end_delay, cancelled)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+CHICAGO = ZoneInfo("America/Chicago")
+# Metra trip ids carry the train number: "BNSF_BN1200_V1_A" -> "1200".
+TRAIN_NUMBER = re.compile(r"[^_]+_[A-Z]+(\d+)_")
+DETAIL_DAYS = 90
+
+
+def train_number(trip_id: str) -> str | None:
+    m = TRAIN_NUMBER.match(trip_id or "")
+    return m.group(1) if m else None
+
+
+def summarize_trains(service_date: str, rows: list[dict]) -> list[tuple]:
+    """A service day's stop rows (trip_id, route_id, headsign, stop_sequence,
+    scheduled, delay, max_delay, cancelled) -> one train_days row per train."""
+    trips: dict[str, list[dict]] = {}
+    for r in rows:
+        trips.setdefault(r["trip_id"], []).append(r)
+    out = []
+    for trip_id, stops in trips.items():
+        stops.sort(key=lambda r: (r["stop_sequence"] or 0, r["scheduled"] or 0))
+        ran = [r for r in stops if not r["cancelled"]]
+        last = ran[-1] if ran else stops[-1]
+        delays = [max(r["max_delay"] if r["max_delay"] is not None else (r["delay"] or 0), 0) for r in ran]
+        out.append((
+            service_date, trip_id, stops[0]["route_id"], train_number(trip_id), stops[-1]["headsign"],
+            min((r["scheduled"] for r in stops if r["scheduled"] is not None), default=None),
+            len(stops), sum(1 for r in ran if (r["delay"] or 0) >= ON_TIME_SECONDS),
+            max(delays, default=None), last["delay"] if ran else None, 0 if ran else 1,
+        ))
+    return out
+
 
 UPSERT_OBS = """
 INSERT INTO stop_observations
@@ -106,14 +172,35 @@ def _summarize(g: dict) -> dict:
     }
 
 
+def _day_stats(rows: list[dict]) -> dict:
+    """On-time numbers for a set of train_days rows. A train is on time if it
+    reached its last stop under 6 minutes late (Metra's own measure)."""
+    ran = [r for r in rows if not r["cancelled"]]
+    late = [max(r["end_delay"] or 0, 0) for r in ran]
+    on_time = sum(1 for d in late if d < ON_TIME_SECONDS)
+    return {
+        "trains": len(rows),
+        "on_time": on_time,
+        "on_time_pct": round(100 * on_time / len(ran), 1) if ran else None,
+        "late": len(ran) - on_time,
+        "cancelled": len(rows) - len(ran),
+        "avg_delay_min": round(sum(late) / len(late) / 60, 1) if late else None,
+        "worst_delay_min": round(max((max(r["max_delay"] or 0, 0) for r in ran), default=0) / 60, 1),
+    }
+
+
 class History(SqliteStore):
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2   # 2: train_days and summarized_days
     LABEL = "History"
 
-    def __init__(self, path: Path, retention_days: int):
+    def __init__(self, path: Path, retention_days: int, detail_days: int = DETAIL_DAYS,
+                 tz: tzinfo = CHICAGO):
         super().__init__(path, retention_days)
+        self.detail_days = max(1, min(detail_days, retention_days or detail_days))
+        self.tz = tz
         self._stats_cache = TTLCache(300)   # COUNT(*) scans the table, which grows all year
         self._dep_cache = TTLCache(900)     # board stats per station
+        self._days_cache = TTLCache(600)    # the history page's day-by-day numbers
 
     def _migrate(self, db: sqlite3.Connection, version: int) -> None:
         db.executescript(SCHEMA)
@@ -142,15 +229,70 @@ class History(SqliteStore):
         ]
         self._write_many(UPSERT_ALERT, params)  # one commit for the whole poll
 
-    def prune(self) -> int:
+    def summarize(self, now: float | None = None) -> int:
+        """Sum up each service day not yet summed up, from its stop rows, into
+        train_days. Today and yesterday are done again each time (trains still
+        running, after-midnight trips); older days once. Returns days done."""
         if not self._db:
             return 0
-        cutoff = int(time.time()) - self.retention_days * 86400
+        today = datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
+        oldest = self._query_one("SELECT MIN(service_date) FROM stop_observations")
+        if not oldest or not oldest[0]:
+            return 0
+        try:
+            day = date.fromisoformat(oldest[0])
+        except ValueError:
+            return 0
+        final = {r["service_date"] for r in self._query("SELECT service_date FROM summarized_days")}
+        done = 0
+        while day <= today:
+            d = day.isoformat()
+            day += timedelta(days=1)
+            if d in final:
+                continue
+            rows = self._query(
+                """SELECT trip_id, route_id, headsign, stop_sequence, scheduled, delay, max_delay, cancelled
+                   FROM stop_observations WHERE service_date = ?""", (d,))
+            trains = summarize_trains(d, rows)
+            is_final = date.fromisoformat(d) < today - timedelta(days=1)
+            with self._lock:
+                self._db.execute("BEGIN")
+                try:
+                    self._db.executemany(UPSERT_TRAIN_DAY, trains)
+                    if is_final:
+                        self._db.execute("INSERT OR IGNORE INTO summarized_days VALUES (?)", (d,))
+                    self._db.execute("COMMIT")
+                except Exception:
+                    self._db.execute("ROLLBACK")
+                    raise
+            done += 1
+        if done:
+            self._days_cache.clear()
+        return done
+
+    def prune(self, now: float | None = None) -> int:
+        """Sum up finished days, then drop per-stop detail older than
+        detail_days (only for days already summed up) and everything older
+        than the retention period."""
+        if not self._db:
+            return 0
+        now = time.time() if now is None else now
+        self.summarize(now)
+        cutoff = int(now) - self.retention_days * 86400
+        detail_cutoff = int(now) - self.detail_days * 86400
+        oldest_day = datetime.fromtimestamp(cutoff, self.tz).date().isoformat()
         with self._lock:
             n = self._db.execute("DELETE FROM stop_observations WHERE scheduled < ?", (cutoff,)).rowcount
+            detail = self._db.execute(
+                """DELETE FROM stop_observations WHERE scheduled < ?
+                   AND service_date IN (SELECT service_date FROM summarized_days)""", (detail_cutoff,)).rowcount
+            n += detail
             n += self._db.execute("DELETE FROM alerts_log WHERE last_seen < ?", (cutoff,)).rowcount
+            n += self._db.execute("DELETE FROM train_days WHERE service_date < ?", (oldest_day,)).rowcount
+            self._db.execute("DELETE FROM summarized_days WHERE service_date < ?", (oldest_day,))
         if n:
-            log.info("Pruned %d history rows older than %d days", n, self.retention_days)
+            log.info("Pruned %d history rows (stop detail after %d days, everything after %d)",
+                     n, self.detail_days, self.retention_days)
         self.maintain()
         return n
 
@@ -200,6 +342,41 @@ class History(SqliteStore):
             cached = self._dep_cache.put(key, self._grouped_stats(stop_ids, days, hhmm_fn))
         return cached
 
+    # ---- the history page: day by day, and one train over time -------------------------
+    def days(self, days: int, routes: list[str] | None = None, now: float | None = None) -> list[dict]:
+        """On-time numbers per service day for the last `days` days, oldest
+        first, for all lines or only `routes`. Cached for a few minutes."""
+        key = (days, tuple(sorted(routes or ())))
+        cached = self._days_cache.get(key)
+        if cached is not None:
+            return cached
+        since = (datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
+                 - timedelta(days=days - 1)).isoformat()
+        where, params = "service_date >= ?", [since]
+        if routes:
+            where += f" AND route_id IN ({','.join('?' * len(routes))})"
+            params += routes
+        by_day: dict[str, list[dict]] = {}
+        for r in self._query(f"SELECT service_date, end_delay, max_delay, cancelled FROM train_days WHERE {where}",
+                             tuple(params)):
+            by_day.setdefault(r["service_date"], []).append(r)
+        out = [{"service_date": d, "day_type": day_type(d), **_day_stats(rows)} for d, rows in sorted(by_day.items())]
+        return self._days_cache.put(key, out)
+
+    def train(self, route_id: str, train: str, days: int, now: float | None = None) -> list[dict]:
+        """One train (by line and number) day by day, oldest first."""
+        since = (datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
+                 - timedelta(days=days - 1)).isoformat()
+        rows = self._query(
+            """SELECT service_date, trip_id, headsign, first_scheduled, stops, late_stops, max_delay,
+                      end_delay, cancelled
+               FROM train_days WHERE route_id = ? AND train = ? AND service_date >= ?
+               ORDER BY service_date""", (route_id, train, since))
+        for r in rows:
+            r["day_type"] = day_type(r["service_date"])
+            r["on_time"] = bool(not r["cancelled"] and max(r["end_delay"] or 0, 0) < ON_TIME_SECONDS)
+        return rows
+
     def alerts(self, days: int) -> list[dict]:
         since = int(time.time()) - days * 86400
         rows = self._query(
@@ -234,6 +411,7 @@ class History(SqliteStore):
         return self._stats_cache.put("stats", {
             "enabled": True,
             "retention_days": self.retention_days,
+            "detail_days": self.detail_days,
             "observations": (span[0] if span else None) or 0,
             "oldest": oldest[0] if oldest else None,
             "alerts": alerts[0] if alerts else 0,

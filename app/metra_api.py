@@ -447,6 +447,65 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         days = min(days, tracker.history.retention_days)
         return _json(tracker.history.alerts(days))
 
+    def _line(route_id: str) -> dict:
+        rt = (tracker.static.routes.get(route_id) if tracker.static else None) or {}
+        return {"route_id": route_id, "route_short": rt.get("short_name") or route_id,
+                "route_name": rt.get("long_name") or route_id,
+                "color": rt.get("color") or "#888888", "text_color": rt.get("text_color") or "#ffffff"}
+
+    def _totals(by_day: list[dict]) -> dict:
+        trains = sum(d["trains"] for d in by_day)
+        cancelled = sum(d["cancelled"] for d in by_day)
+        on_time = sum(d["on_time"] for d in by_day)
+        ran = trains - cancelled
+        return {"trains": trains, "on_time": on_time, "cancelled": cancelled, "late": ran - on_time,
+                "on_time_pct": round(100 * on_time / ran, 1) if ran else None}
+
+    @r.get("/history/days")
+    def history_days(
+        days: int = Query(90, ge=7, le=3650, description="How many days back, counting today"),
+        routes: str | None = Query(None, max_length=200, description="Lines to include, comma-separated route ids; default all"),
+    ):
+        """On-time performance day by day (for charts), with the worst days.
+
+        A train counts as on time if it reached the last stop Metra reported
+        under 6 minutes late; cancelled trains are counted apart. From the
+        daily summaries, so this covers the whole retention period. Today is
+        so far."""
+        need_history()
+        days = min(days, tracker.history.retention_days)
+        known = tracker.static.routes if tracker.static else {}
+        wanted = [x for x in (routes or "").split(",") if x in known][:20]
+        by_day = tracker.history.days(days, wanted or None)
+        # Worst: lowest share on time, then most cancelled; only days with enough trains to say.
+        full = [d for d in by_day if d["trains"] >= 5]
+        worst = sorted(full, key=lambda d: (d["on_time_pct"] if d["on_time_pct"] is not None else -1,
+                                            -d["cancelled"]))[:5]
+        return _json({"days": days, "routes": [_line(x) for x in wanted], "by_day": by_day,
+                      "worst": [d for d in worst if (d["on_time_pct"] or 0) < 100 or d["cancelled"]],
+                      "total": _totals(by_day), "generated_at": time.time()})
+
+    @r.get("/history/train")
+    def history_train(
+        route: str = Query(..., min_length=1, max_length=40),
+        train: str = Query(..., min_length=1, max_length=12, pattern=r"^[0-9A-Za-z]+$"),
+        days: int = Query(90, ge=7, le=3650),
+    ):
+        """One train (line + train number) day by day: how late it reached its
+        last stop, the most it was late, and whether it was cancelled."""
+        need_history()
+        days = min(days, tracker.history.retention_days)
+        runs = tracker.history.train(route, train, days)
+        ran = [x for x in runs if not x["cancelled"]]
+        late = [max(x["end_delay"] or 0, 0) for x in ran]
+        summary = {**_totals([{"trains": len(runs), "cancelled": len(runs) - len(ran),
+                               "on_time": sum(1 for x in ran if x["on_time"])}]),
+                   "avg_delay_min": round(sum(late) / len(late) / 60, 1) if late else None,
+                   "worst_delay_min": round(max(late, default=0) / 60, 1)}
+        return _json({"days": days, "train": train, **_line(route),
+                      "headsign": runs[-1]["headsign"] if runs else None,
+                      "runs": runs, "summary": summary, "generated_at": time.time()})
+
     @r.get("/history/export.csv")
     def history_export(
         days: int = Query(30, ge=1, le=3650, description="How many days, counting back from `end`"),

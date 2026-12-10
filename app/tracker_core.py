@@ -38,7 +38,8 @@ class TrackerCore:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.cache = StaticCache(settings.config_dir)
-        self.history = History(settings.config_dir / "history.db", settings.history_days)
+        self.history = History(settings.config_dir / "history.db", settings.history_days,
+                               settings.history_detail_days)
         self._static: StaticData | None = None
         self._derived: dict[str, Any] = {}
         self.static_error: str | None = None
