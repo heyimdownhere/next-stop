@@ -315,7 +315,15 @@ def test_key_never_reaches_the_log(caplog):
 
 
 # ---- schedule download -------------------------------------------------------------------
-def test_download_then_unchanged_check_is_one_small_request(tmp_path):
+class _FixedNow(datetime):
+    """The test schedule runs in November 2026; pretend it's then, so the test doesn't expire."""
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.fromtimestamp(MON_0755, tz)
+
+
+def test_download_then_unchanged_check_is_one_small_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(cta_mod, "datetime", _FixedNow)
     calls = []
 
     def handler(req: httpx.Request):
