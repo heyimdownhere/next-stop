@@ -12,6 +12,7 @@ import csv
 import gzip
 import hashlib
 import io
+import json
 import logging
 import math
 import os
@@ -24,7 +25,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
-import orjson
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -281,13 +281,33 @@ def install_redaction() -> None:
 
 
 # ---- responses ---------------------------------------------------------------------
+def _finite(v: Any) -> Any:
+    """NaN and infinities become null, as orjson wrote them (browsers can't read NaN)."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_finite(x) for x in v]
+    return v
+
+
+def dumps(data: Any) -> bytes:
+    """Compact UTF-8 JSON; non-string keys become strings, as orjson's OPT_NON_STR_KEYS did."""
+    try:
+        text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except ValueError:  # a NaN or infinity somewhere: rare, so only then walk the data
+        text = json.dumps(_finite(data), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return text.encode()
+
+
 class FastJSONResponse(JSONResponse):
-    """JSONResponse written with orjson: several times faster for the big
-    answers (timetables, a line's trains, every train on the map). Keys that
-    aren't strings are turned into strings, as the standard library does."""
+    """Compact JSON (no spaces) for every answer. orjson was used here for speed,
+    but its 3.13.0 has open memory-safety advisories (PYSEC-2026-4403..4406, no
+    fixed release yet), so this uses the standard library until there is one."""
 
     def render(self, content: Any) -> bytes:
-        return orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS)
+        return dumps(content)
 
 
 def json_response(data: Any, status: int = 200, headers: dict | None = None) -> JSONResponse:
@@ -305,7 +325,7 @@ class StaticJson:
     """
 
     def __init__(self, data: Any, headers: dict | None = None):
-        self.body = orjson.dumps(data, option=orjson.OPT_NON_STR_KEYS)
+        self.body = dumps(data)
         self.etag = 'W/"' + hashlib.sha1(self.body).hexdigest()[:20] + '"'
         self.headers = {"Cache-Control": "no-cache", "ETag": self.etag, **(headers or {})}
         self._gz: bytes | None = None
