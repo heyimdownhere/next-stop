@@ -88,6 +88,9 @@ class TrackerCore:
         # so a prediction that hasn't changed (much) isn't written again every
         # 30 s. See _changed_rows.
         self._recorded: dict[tuple, tuple[tuple, float]] = {}
+        # The last position written to history for each (service day, trip):
+        # (timestamp, lat, lon). See _position_rows.
+        self._positions_written: dict[tuple[str, str], tuple[int, float, float]] = {}
         self.rt_polls = 0
 
     # ---- the schedule in use -----------------------------------------------
@@ -346,6 +349,8 @@ class TrackerCore:
                     self._note_recorded(rows, changed, now)
                 if alerts is not None:
                     await asyncio.to_thread(self.history.record_alerts, self.rt.alerts)
+                if positions is not None and self.settings.history_position_seconds:
+                    await asyncio.to_thread(self._record_positions, time.time())
             except Exception:
                 log.exception("Recording history failed")
         return True
@@ -438,6 +443,50 @@ class TrackerCore:
         for r in written:
             recorded[r[:3]] = (r[3:], now)
         self._recorded = recorded
+
+    # A train is written to history every history_position_seconds while it moves.
+    # One standing still (at a terminal, or held at a signal) is written again
+    # only after POSITION_STILL, so a parked train adds almost nothing.
+    POSITION_MIN_MOVE = 100   # m
+    POSITION_STILL = 600      # s
+
+    def _position_rows(self, now: float) -> list[tuple]:
+        """The train positions worth writing this poll: (service_date, trip_id,
+        ts, lat, lon, vehicle). Only trains on a timetable trip, with a fresh fix."""
+        s = self.static
+        every = self.settings.history_position_seconds
+        if not s or not every:
+            return []
+        out = []
+        for v in self.rt.vehicles:
+            if v.trip is None or not v.timestamp or now - v.timestamp > STALE_VEHICLE_SECONDS:
+                continue
+            trip_id = s.resolve_trip(v.trip.trip_id, v.trip.route_id, v.trip.start_time,
+                                     v.trip.start_date, v.trip.direction_id)
+            d = s.trip_service_date(trip_id, float(v.timestamp)) if trip_id else None
+            if trip_id is None or d is None:
+                continue
+            span = s.trip_spans.get(trip_id)
+            if span and v.timestamp > s.service_day_start(d) + span[1] + TRIP_OVER_AFTER_SECONDS:
+                continue  # long past its last stop: parked, not running this trip
+            last = self._positions_written.get((d.isoformat(), trip_id))
+            if last is not None:
+                age = v.timestamp - last[0]
+                if age < every or (age < self.POSITION_STILL
+                                   and haversine_m(last[1], last[2], v.lat, v.lon) < self.POSITION_MIN_MOVE):
+                    continue
+            out.append((d.isoformat(), trip_id, int(v.timestamp), v.lat, v.lon, v.label))
+        return out
+
+    def _record_positions(self, now: float) -> None:
+        """Write this poll's train positions to history (runs in a worker thread)."""
+        rows = self._position_rows(now)
+        self.history.record_positions(rows)
+        written = self._positions_written
+        for d, trip_id, ts, lat, lon, _ in rows:
+            written[(d, trip_id)] = (ts, lat, lon)
+        if len(written) > 2000:  # forget trains that finished long ago
+            self._positions_written = {k: v for k, v in written.items() if now - v[0] < 3 * 3600}
 
     def _observation_rows(self, now: float) -> list[tuple]:
         """Current predictions for every upcoming stop of every realtime trip."""

@@ -1,24 +1,38 @@
-# Home Assistant example: morning Metra commute notification.
+# Home Assistant package: Metra commute sensors and notifications from Next Stop.
 #
-# 1. Set home and work in the app (Settings > Edit commute). The sensor below then
-#    follows your commute: home -> work before the switch time on workdays,
+# Needs Home Assistant 2024.10 or newer (the triggers:/actions: syntax).
+#
+# 1. Set home and work in the app (Settings > Edit commute). The sensors below then
+#    follow your commute: home -> work before the switch time on workdays,
 #    work -> home after it. No stations are written here.
-# 2. Replace YOUR-SERVER-IP and notify.mobile_app_YOUR_PHONE with your phone's notify service.
-# 3. Paste into configuration.yaml (or a package file) and restart Home Assistant.
+# 2. Replace YOUR-SERVER-IP (and the port, if you changed it) and
+#    notify.mobile_app_YOUR_PHONE (Developer tools > Actions, type "notify.mobile_app"
+#    to find your phone's).
+# 3. As a package (recommended): in configuration.yaml, under `homeassistant:`, add
+#        packages: !include_dir_named packages
+#    then save this file as config/packages/next_stop.yaml. It works whether your
+#    automations live in automations.yaml or not: packages are merged in.
+#    (Or paste the `rest:` and `automation:` parts into configuration.yaml, merging
+#    them with any `rest:` or `automation:` already there.)
+# 4. Check the configuration (Developer tools > YAML > Check configuration) and restart.
+# 5. Test: open the "Metra: morning commute summary" automation, then ... > Run actions.
 #
 # For a fixed trip instead, add the stations (ids from /api/stations, e.g.
 # NAPERVILLE, CUS = Chicago Union Station, OTC = Ogilvie):
 #   resource: "http://YOUR-SERVER-IP:8080/api/commute?from=NAPERVILLE&to=CUS&limit=3"
-# Outside your workdays (or with no work station set) the commute sensor has no
-# trip and shows as unavailable; the automations below only run on weekdays.
+# Outside your workdays (or with no work station set) there is no commute trip:
+# /api/commute answers 404 and both sensors show as unavailable. The automations
+# below only run on weekdays, and not while the sensors are unavailable.
 
 rest:
   - resource: "http://YOUR-SERVER-IP:8080/api/commute?limit=3"
     scan_interval: 60
+    timeout: 10
     sensor:
       - name: "Metra commute next train"
         unique_id: metra_commute_next_train
         device_class: timestamp
+        # Unknown when there are no more trains today.
         value_template: "{{ value_json.next_departure }}"
         json_attributes:
           - next_minutes
@@ -28,45 +42,59 @@ rest:
           - from
           - to
           - realtime
+      # "on time", "5 min late", "about 3 min late" (GPS estimate), "cancelled",
+      # "scheduled" (no live data yet), or "none" (no more trains today).
       - name: "Metra commute status"
         unique_id: metra_commute_status
         value_template: "{{ value_json.next_status or 'none' }}"
+        json_attributes:
+          - message
 
 automation:
   # Weekday morning summary of the next three trains.
   - id: metra_morning_commute
     alias: "Metra: morning commute summary"
-    trigger:
-      - platform: time
+    triggers:
+      - trigger: time
         at: "06:45:00"
-    condition:
+    conditions:
       - condition: time
         weekday: [mon, tue, wed, thu, fri]
-    action:
-      - service: homeassistant.update_entity
+    actions:
+      - action: homeassistant.update_entity
         target:
-          entity_id: sensor.metra_commute_next_train
+          entity_id: sensor.metra_commute_status
       - delay: "00:00:03"
-      - service: notify.mobile_app_YOUR_PHONE
+      - condition: template
+        value_template: "{{ states('sensor.metra_commute_status') not in ['unavailable', 'unknown'] }}"
+      - action: notify.mobile_app_YOUR_PHONE
         data:
           title: "🚆 Metra to work"
-          message: "{{ state_attr('sensor.metra_commute_next_train', 'message') }}"
+          message: "{{ state_attr('sensor.metra_commute_status', 'message') }}"
 
-  # Optional: heads-up if the next train turns late or cancelled during the commute window.
+  # Optional: a heads-up when the next train turns late or is cancelled during the
+  # morning commute. Once per change into "late" or "cancelled", not every time the
+  # number of minutes late goes up.
   - id: metra_commute_problem
     alias: "Metra: commute train late or cancelled"
-    trigger:
-      - platform: state
+    triggers:
+      - trigger: state
         entity_id: sensor.metra_commute_status
-    condition:
+    conditions:
       - condition: time
         after: "06:00:00"
         before: "09:00:00"
         weekday: [mon, tue, wed, thu, fri]
       - condition: template
-        value_template: "{{ 'late' in trigger.to_state.state or trigger.to_state.state == 'cancelled' }}"
-    action:
-      - service: notify.mobile_app_YOUR_PHONE
+        value_template: >
+          {% set new = trigger.to_state.state %}
+          {% set old = trigger.from_state.state if trigger.from_state else 'unknown' %}
+          {% set bad = ('late' in new or new == 'cancelled') %}
+          {% set was_bad = ('late' in old or old == 'cancelled') %}
+          {{ bad and (not was_bad or (new == 'cancelled') != (old == 'cancelled'))
+             and old not in ['unavailable', 'unknown'] }}
+    actions:
+      - action: notify.mobile_app_YOUR_PHONE
         data:
           title: "⚠️ Metra delay"
-          message: "{{ state_attr('sensor.metra_commute_next_train', 'message') }}"
+          message: "{{ state_attr('sensor.metra_commute_status', 'message') }}"

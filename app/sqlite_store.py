@@ -138,11 +138,12 @@ class SqliteStore:
             left = now_left
             time.sleep(self.BATCH_PAUSE)
 
-    def _delete_batched(self, table: str, where: str, params: tuple = ()) -> int:
+    def _delete_batched(self, table: str, where: str, params: tuple = (), key: str = "rowid") -> int:
         """DELETE FROM table WHERE where, DELETE_BATCH rows at a time (each its
-        own transaction). The table needs a rowid. Returns the rows deleted."""
+        own transaction). `key`: the columns that pick out a row (its primary
+        key, for a table without a rowid). Returns the rows deleted."""
         total = 0
-        sql = f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)"
+        sql = f"DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table} WHERE {where} LIMIT ?)"
         while True:
             with self._lock:
                 if not self._db:

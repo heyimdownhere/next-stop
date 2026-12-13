@@ -9,6 +9,9 @@ it was at its last stop, the most it was late, whether it was cancelled). The
 per-stop detail is kept for `detail_days` (90 by default), the summaries and
 alerts for the whole retention period: a year of detail is about 1 GB, a year
 of summaries a few tens of MB.
+
+Train positions (train_positions: where each train was, about once a minute
+or two while it moves) are detail too, kept for `detail_days`.
 """
 
 from __future__ import annotations
@@ -81,7 +84,24 @@ CREATE TABLE IF NOT EXISTS train_days (
 CREATE INDEX IF NOT EXISTS idx_train_days_train ON train_days (route_id, train);
 -- Service days whose summary is final (the day and its after-midnight trains are over).
 CREATE TABLE IF NOT EXISTS summarized_days (service_date TEXT PRIMARY KEY);
+
+-- Where each train was (Metra's GPS), sampled: see Tracker._position_rows. Kept as
+-- long as the per-stop detail. Coordinates in 1/100,000 degree (about 1 m) as
+-- whole numbers, and no rowid: a row is about 60 bytes.
+CREATE TABLE IF NOT EXISTS train_positions (
+    service_date TEXT    NOT NULL,
+    trip_id      TEXT    NOT NULL,
+    ts           INTEGER NOT NULL,    -- the GPS fix's time, epoch seconds
+    lat          INTEGER NOT NULL,    -- degrees * 100000
+    lon          INTEGER NOT NULL,
+    vehicle      TEXT,                -- Metra's vehicle label
+    PRIMARY KEY (service_date, trip_id, ts)
+) WITHOUT ROWID;
 """
+
+INSERT_POSITION = "INSERT OR IGNORE INTO train_positions VALUES (?, ?, ?, ?, ?, ?)"
+POSITION_SCALE = 100_000
+YEAR_3000 = 32_503_680_000  # epoch seconds: "until forever" in an export
 
 UPSERT_TRAIN_DAY = """
 INSERT OR REPLACE INTO train_days
@@ -207,7 +227,7 @@ def _day_stats(r: dict) -> dict:
 
 
 class History(SqliteStore):
-    SCHEMA_VERSION = 2   # 2: train_days and summarized_days
+    SCHEMA_VERSION = 3   # 2: train_days and summarized_days; 3: train_positions
     LABEL = "History"
 
     def __init__(self, path: Path, retention_days: int, detail_days: int = DETAIL_DAYS,
@@ -236,6 +256,14 @@ class History(SqliteStore):
             for (d, t, st, r, h, seq, sched, pred, delay, c, reason) in rows
         ]
         self._write_many(UPSERT_OBS, params)
+
+    def record_positions(self, rows: list[tuple]) -> None:
+        """rows: (service_date, trip_id, ts, lat, lon, vehicle), lat/lon in degrees."""
+        if not self._db or not rows:
+            return
+        self._write_many(INSERT_POSITION, [
+            (d, t, int(ts), round(lat * POSITION_SCALE), round(lon * POSITION_SCALE), v)
+            for (d, t, ts, lat, lon, v) in rows])
 
     def record_alerts(self, alerts, now: float | None = None) -> int:
         """Log the alerts in a fetch. A row is only written again when its text
@@ -323,6 +351,9 @@ class History(SqliteStore):
         n += self._delete_batched(
             "stop_observations",
             "scheduled < ? AND +service_date IN (SELECT service_date FROM summarized_days)", (detail_cutoff,))
+        n += self._delete_batched(
+            "train_positions", "service_date < ?",
+            (datetime.fromtimestamp(detail_cutoff, self.tz).date().isoformat(),), key="service_date, trip_id, ts")
         with self._lock:
             if not self._db:
                 return n
@@ -430,6 +461,20 @@ class History(SqliteStore):
         return self._export("stop_observations", "scheduled", "scheduled >= ? AND scheduled < ?",
                             (int(since), int(until)), limit)
 
+    def export_positions(self, since: float, until: float, limit: int) -> tuple[dict, Iterator[dict]]:
+        """Train positions from [since, until), oldest first, lat/lon in degrees,
+        at most about `limit` rows (the newest ones if there are more)."""
+        # service_date narrows the search to a few days of the table (its key starts
+        # with it); a train after midnight belongs to the day before.
+        def day(t: float) -> date:
+            return datetime.fromtimestamp(min(max(t, 86400), YEAR_3000), self.tz).date()
+        first, last = (day(since) - timedelta(days=1)).isoformat(), day(until).isoformat()
+        return self._export(
+            "train_positions", "ts", "service_date BETWEEN ? AND ? AND ts >= ? AND ts < ?",
+            (first, last, int(since), int(until)), limit,
+            select=f"service_date, trip_id, ts, lat * 1.0 / {POSITION_SCALE} AS lat, "
+                   f"lon * 1.0 / {POSITION_SCALE} AS lon, vehicle")
+
     def stats(self) -> dict:
         """Row counts and size, for /api/status (asked every minute). Cached for a
         few minutes, and cheap anyway: `observations` is worked out from the row
@@ -446,6 +491,7 @@ class History(SqliteStore):
         span = (top[0] - bottom[0] + 1,) if top and bottom and top[0] is not None else ()
         oldest = self._query_one("SELECT MIN(scheduled) FROM stop_observations")
         alerts = self._query_one("SELECT COUNT(*) FROM alerts_log")
+        positions = self._query_one("SELECT MIN(service_date) FROM train_positions")
         return self._stats_cache.put("stats", {
             "enabled": True,
             "retention_days": self.retention_days,
@@ -453,5 +499,6 @@ class History(SqliteStore):
             "observations": (span[0] if span else None) or 0,
             "oldest": oldest[0] if oldest else None,
             "alerts": alerts[0] if alerts else 0,
+            "positions_since": positions[0] if positions else None,
             "size_bytes": self.size_bytes(),
         })

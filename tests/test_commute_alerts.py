@@ -130,3 +130,31 @@ def test_alerts_at_your_own_stations(tracker, tmp_path):  # noqa: F811
     n = len(a.notifier.sent)
     run(c.check(at(7, 55)))
     assert len(a.notifier.sent) == n                      # once
+
+
+def test_alert_at_the_stop_a_stop_alert_is_set_for(tracker, tmp_path):  # noqa: F811
+    """An alert naming the stop you set 🔔 for is sent once, with the stop alerts;
+    Line news doesn't send it again when that stop is also work."""
+    _apply(tracker, [], [_stop_alert("e1", "Elevator out of service", "C"),
+                         _stop_alert("e2", "Bravo entrance closed", "B")])
+    a, dev, c = _setup(tracker, tmp_path, line_news=True)
+    a.add(dev, "t-0800", 2, now=at(7, 45))                   # 🔔 for Central
+    run(a.check(at(7, 50)))
+    assert a.notifier.titles() == ["At Central: Elevator out of service"]
+    assert a.notifier.sent[0][2] == "Elevator out of service (Metra alert)"
+    run(a.check(at(7, 51)))
+    run(c.check(at(7, 52)))                                  # Central is work too
+    assert a.notifier.titles().count("At Central: Elevator out of service") == 1
+    assert not any("Bravo" in t for t in a.notifier.titles())  # not your stop
+    # Remembered across a restart, like Line news.
+    again = StopAlerts(tracker, tmp_path, FakeNotifier())
+    run(again.check(at(7, 53)))
+    assert again.notifier.sent == []
+
+
+def test_no_stop_alert_station_news_without_an_alert_there(tracker, tmp_path):  # noqa: F811
+    _apply(tracker, [], [_stop_alert("e2", "Bravo entrance closed", "B")])
+    a, dev, _ = _setup(tracker, tmp_path)
+    a.add(dev, "t-0800", 2, now=at(7, 45))
+    run(a.check(at(7, 50)))
+    assert a.notifier.sent == []
