@@ -28,7 +28,10 @@ COPY requirements-lock.txt ./
 # The compiled modules' debug symbols are stripped (only symbols for debuggers: the
 # code is unchanged; uvloop alone goes from 15.8 MB to 1.9 MB, ~14 MB in all).
 # binutils (for `strip`) is installed for this step only and removed in the same layer.
-RUN pip install --no-cache-dir --require-hashes -r requirements-lock.txt \
+# PIP_ROOT_USER_ACTION=ignore: installing as root is intended here (the app drops root at
+# start), so pip's "running as root" warning is only noise in the build log.
+RUN export PIP_ROOT_USER_ACTION=ignore \
+ && pip install --no-cache-dir --require-hashes -r requirements-lock.txt \
  && pip uninstall -y pip \
  && apt-get update \
  && apt-get install -y --no-install-recommends binutils \
