@@ -135,17 +135,18 @@ def test_alerts_at_your_own_stations(tracker, tmp_path):  # noqa: F811
 def test_alert_at_the_stop_a_stop_alert_is_set_for(tracker, tmp_path):  # noqa: F811
     """An alert naming the stop you set 🔔 for is sent once, with the stop alerts;
     Line news doesn't send it again when that stop is also work."""
-    _apply(tracker, [], [_stop_alert("e1", "Elevator out of service", "C"),
-                         _stop_alert("e2", "Bravo entrance closed", "B")])
-    a, dev, c = _setup(tracker, tmp_path, line_news=True)
-    a.add(dev, "t-0800", 2, now=at(7, 45))                   # 🔔 for Central
+    _apply(tracker, [], [_stop_alert("e1", "Elevator out of service", "B"),
+                         _stop_alert("e2", "Alpha entrance closed", "A")])
+    a, dev, _ = _setup(tracker, tmp_path, line_news=True)
+    c = CommuteAlerts(a, lambda: {**PROFILE, "home_station": "C", "work_station": "B"})
+    a.add(dev, "t-0800", 1, now=at(7, 45))                   # 🔔 for Bravo
     run(a.check(at(7, 50)))
-    assert a.notifier.titles() == ["At Central: Elevator out of service"]
+    assert a.notifier.titles() == ["At Bravo: Elevator out of service"]
     assert a.notifier.sent[0][2] == "Elevator out of service (Metra alert)"
     run(a.check(at(7, 51)))
-    run(c.check(at(7, 52)))                                  # Central is work too
-    assert a.notifier.titles().count("At Central: Elevator out of service") == 1
-    assert not any("Bravo" in t for t in a.notifier.titles())  # not your stop
+    run(c.check(at(7, 52)))                                  # Bravo is work here too
+    assert a.notifier.titles().count("At Bravo: Elevator out of service") == 1
+    assert not any("Alpha" in t for t in a.notifier.titles())  # not your stop
     # Remembered across a restart, like Line news.
     again = StopAlerts(tracker, tmp_path, FakeNotifier())
     run(again.check(at(7, 53)))
@@ -153,8 +154,8 @@ def test_alert_at_the_stop_a_stop_alert_is_set_for(tracker, tmp_path):  # noqa: 
 
 
 def test_no_stop_alert_station_news_without_an_alert_there(tracker, tmp_path):  # noqa: F811
-    _apply(tracker, [], [_stop_alert("e2", "Bravo entrance closed", "B")])
+    _apply(tracker, [], [_stop_alert("e2", "Alpha entrance closed", "A")])
     a, dev, _ = _setup(tracker, tmp_path)
-    a.add(dev, "t-0800", 2, now=at(7, 45))
+    a.add(dev, "t-0800", 1, now=at(7, 45))
     run(a.check(at(7, 50)))
     assert a.notifier.sent == []
