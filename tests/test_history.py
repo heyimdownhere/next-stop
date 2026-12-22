@@ -181,3 +181,74 @@ def test_the_history_page_is_part_of_the_app(tmp_path):
     page = TestClient(app).get("/").text
     assert 'id="history-page"' in page and 'id="settings-history"' in page
     assert 'src="history.js?v=' in page          # versioned, so phones cache it like the rest
+
+
+# ---- train positions ---------------------------------------------------------------------
+def _pos(day: date, trip: str, ts: float, lat: float = 41.9, lon: float = -88.0) -> tuple:
+    return (day.isoformat(), trip, int(ts), lat, lon, "8401")
+
+
+def test_train_positions_are_kept_as_long_as_the_stop_detail(tmp_path):
+    h = _history(tmp_path, retention=365, detail=31)
+    h.DELETE_BATCH, h.BATCH_PAUSE = 3, 0
+    old = TODAY - timedelta(days=40)
+    start = datetime(old.year, old.month, old.day, 8, 0, tzinfo=TZ).timestamp()
+    h.record_positions([_pos(old, "BNSF_BN1200_V1_A", start + 60 * i) for i in range(10)])
+    h.record_positions([_pos(TODAY, "BNSF_BN1200_V1_A", NOW - 120, lat=41.876543, lon=-87.640123)])
+    h.record_positions([_pos(TODAY, "BNSF_BN1200_V1_A", NOW - 120)])     # the same fix again: kept once
+    assert h.stats()["positions_since"] == old.isoformat()
+    assert h.prune(now=NOW) == 10                                        # in slices of 3: no rowid needed
+    info, rows = h.export_positions(0, 2**40, 1000)
+    assert info["total"] == 1 and list(rows) == [{
+        "service_date": TODAY.isoformat(), "trip_id": "BNSF_BN1200_V1_A", "ts": int(NOW - 120),
+        "lat": 41.87654, "lon": -87.64012, "vehicle": "8401"}]
+    info, _ = h.export_positions(NOW - 3600, NOW, 1000)
+    assert info["total"] == 1
+    info, _ = h.export_positions(NOW, NOW + 3600, 1000)
+    assert info["total"] == 0
+    h.close()
+
+
+def test_train_positions_are_sampled_while_trains_move(tracker):  # noqa: F811
+    """One position per train every HISTORY_POSITION_SECONDS (120) while it moves;
+    one standing still only every 10 minutes."""
+    from dataclasses import replace
+
+    from tests.test_stop_alerts import _vehicle, at
+
+    def poll(h, m, s=0, lat=41.90, lon=-88.05, trip="t-0800"):
+        tracker.rt.vehicles = [_vehicle(lat, lon, at(h, m, s), trip=trip)]
+        before = dict(tracker._positions_written)
+        tracker._record_positions(at(h, m, s + 5))
+        return [k for k in tracker._positions_written if tracker._positions_written[k] != before.get(k)]
+
+    tracker.rt.vehicles = [_vehicle(41.90, -88.05, at(8, 5))]
+    assert tracker._position_rows(at(8, 5, 5)) == [("2026-11-09", "t-0800", int(at(8, 5)), 41.90, -88.05, None)]
+    assert poll(8, 5) == [("2026-11-09", "t-0800")]
+    assert poll(8, 6, lon=-88.03) == []                    # a minute later: not yet
+    assert poll(8, 7, lon=-88.01) == [("2026-11-09", "t-0800")]
+    assert poll(8, 9, lon=-88.01) == []                    # standing still
+    assert poll(8, 17, lon=-88.01) == [("2026-11-09", "t-0800")]   # but written again after 10 min
+    tracker.rt.vehicles = [_vehicle(41.90, -88.0, at(7, 0))]
+    assert tracker._position_rows(at(8, 30)) == []         # an old fix
+    tracker.rt.vehicles = [_vehicle(41.90, -88.0, at(8, 30), trip="nope")]
+    assert tracker._position_rows(at(8, 30)) == []         # not a timetable trip
+    tracker.settings = replace(tracker.settings, history_position_seconds=0)
+    tracker.rt.vehicles = [_vehicle(41.90, -87.9, at(8, 30))]
+    assert tracker._position_rows(at(8, 30)) == []         # turned off
+
+
+def test_train_positions_export(tracker, tmp_path, monkeypatch):  # noqa: F811
+    main, c = _app_with_fixture(tracker, tmp_path, monkeypatch)
+    assert c.get("/api/history/positions.csv").status_code == 404      # no history without a Metra key
+    h = History(tmp_path / "h.db", 365, detail_days=90)
+    h.open()
+    main.tracker.history = h
+    now = datetime.now(TZ)
+    h.record_positions([(now.date().isoformat(), "BNSF_BN1200_V1_A", int(now.timestamp()) - 60, 41.8765, -87.6401, "8401")])
+    r = c.get("/api/history/positions.csv")
+    assert r.status_code == 200 and r.headers["x-export-total-rows"] == "1"
+    lines = r.text.strip().splitlines()
+    assert lines[0] == "service_date,trip_id,train,time,lat,lon,vehicle"
+    assert lines[1].startswith(f"{now.date().isoformat()},BNSF_BN1200_V1_A,1200,") and lines[1].endswith(",41.8765,-87.6401,8401")
+    h.close()

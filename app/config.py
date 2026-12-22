@@ -133,6 +133,8 @@ class Settings:
     history_days: int = 365
     # Per-stop detail is kept this long; after that only a summary per train and day.
     history_detail_days: int = 90
+    # Seconds between the train positions written to history for each moving train (0: none).
+    history_position_seconds: int = 120
     host: str = "0.0.0.0"
     home_station: str | None = None
     home_destination: str | None = None
@@ -205,6 +207,8 @@ class Settings:
             "  STATIC_FULL_REFRESH   " + (f"every {self.static_full_refresh_days} days" if self.static_full_refresh_days else "off"),
             f"  HISTORY_DAYS          {self.history_days}" + (" (history off)" if self.history_days == 0 else ""),
             f"  HISTORY_DETAIL_DAYS   {self.history_detail_days} (then one summary per train and day)",
+            "  HISTORY_POSITION_SECONDS " + (f"{self.history_position_seconds}s (train positions in history)"
+                                             if self.history_position_seconds else "off (no train positions in history)"),
             f"  HOME_STATION          {self.home_station or '(not set)'}",
             f"  HOME_DESTINATION      {self.home_destination or '(not set)'}",
             f"  WORK_STATION          {self.work_station or '(not set)'}",
@@ -284,6 +288,11 @@ def load_settings() -> Settings:
     if level not in VALID_LOG_LEVELS:
         warnings.append(f"LOG_LEVEL={level!r} is not one of {', '.join(VALID_LOG_LEVELS)}; using INFO")
         level = "INFO"
+    # A moving train's position goes into history this often (0: not at all). Metra's
+    # positions only change every 30 s, so anything shorter is 30.
+    position_seconds = _int_env("HISTORY_POSITION_SECONDS", 120, 0, 3600, warnings)
+    if 0 < position_seconds < 30:
+        position_seconds = 30
     return Settings(
         api_token=read_secret("METRA_API_TOKEN", warnings, "running schedule-only"),
         config_dir=Path(_text_env("CONFIG_DIR", "/config")),
@@ -302,6 +311,7 @@ def load_settings() -> Settings:
         history_days=_int_env("HISTORY_DAYS", 365, 0, 3650, warnings),
         # Per-stop detail for this many days (the board's on-time lines use 30), then daily summaries.
         history_detail_days=_int_env("HISTORY_DETAIL_DAYS", 90, 31, 3650, warnings),
+        history_position_seconds=position_seconds,
         home_station=_str_env("HOME_STATION"),
         home_destination=_str_env("HOME_DESTINATION"),
         work_station=_str_env("WORK_STATION"),

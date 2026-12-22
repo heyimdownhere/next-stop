@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .commute import SettingsChange, clean_changes, commute_leg
 from .config import Settings
+from .history import train_number
 from .tracker import AmbiguousStation, SameStation, Tracker, WrongDirection, normalize_direction
 from .identity import current_user
 from .user_settings import UserSettings
@@ -25,6 +26,7 @@ log = logging.getLogger("metra")
 
 EXPORT_COLUMNS = ["service_date", "trip_id", "stop_id", "route_id", "headsign", "stop_sequence",
                   "scheduled", "predicted", "delay", "max_delay", "cancelled", "delay_reason"]
+POSITION_COLUMNS = ["service_date", "trip_id", "train", "time", "lat", "lon", "vehicle"]
 
 
 # ---- shapes of the answers Home Assistant reads -------------------------------------------
@@ -546,5 +548,27 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
                 yield row
 
         return csv_response(f"metra-history-{days}d.csv", EXPORT_COLUMNS, readable(), export_headers(info))
+
+    @r.get("/history/positions.csv")
+    def history_positions(
+        days: int = Query(1, ge=1, le=3650, description="How many days, counting back from `end`"),
+        end: date | None = Query(None, description="Last day to include (YYYY-MM-DD); default today"),
+    ):
+        """Recorded train positions (Metra's GPS) as CSV, oldest first: about
+        one per train every HISTORY_POSITION_SECONDS while it moves. Kept for
+        HISTORY_DETAIL_DAYS. Capped like /history/export.csv."""
+        need_history()
+        tz = tracker.static.tz if tracker.static else None
+        since, until = export_window(days, end, tz)
+        info, rows = tracker.history.export_positions(since, until, settings.export_max_rows)
+
+        def readable():
+            for row in rows:
+                row["time"] = datetime.fromtimestamp(row["ts"], tz).isoformat(timespec="seconds")
+                row["train"] = train_number(row["trip_id"])
+                row["lat"], row["lon"] = round(row["lat"], 5), round(row["lon"], 5)
+                yield row
+
+        return csv_response(f"metra-positions-{days}d.csv", POSITION_COLUMNS, readable(), export_headers(info))
 
     return r

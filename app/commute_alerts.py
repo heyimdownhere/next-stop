@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Callable
 
 from .identity import as_user
+from .stop_alerts import station_alert_text
 
 if TYPE_CHECKING:
     from .stop_alerts import Device, StopAlerts
@@ -141,10 +142,7 @@ class CommuteAlerts:
                 out.append((key, f"{names}: {a['header']}", (text[:400] or a["header"]) + " (Metra alert)"))
             elif at:
                 # At your own station: an elevator out, an entrance closed, a platform moved...
-                name = self.tracker.station_label(at[0])
-                head = a["header"] if a["header"].lower().startswith(name.lower()) else f"At {name}: {a['header']}"
-                out.append((key, head,
-                            (text[:400] or a["header"]) + " (Metra alert)"))
+                out.append((key, *station_alert_text(self.tracker, at[0], a)))
         leg = p.get("leg") or {}
         if leg.get("leg") in ("to_work", "to_home") and leg.get("to"):
             try:

@@ -132,6 +132,7 @@ Phone screenshots are full-screen at 1080 × 2340 (a Galaxy S25 Ultra).
 - ⚙ Settings → Stop alerts sets which alerts you get (per device, any of the four): **Stop before** (the train has left the stop before yours), **Stops away** (when the train is 1–10 stops from yours, then again each time it leaves a stop after that: "3 stops to Central", "2 stops to Central", "Next stop: Central"), **Minutes** (1–30 minutes before your stop) and **Arrived** (Metra reports the train stopped at your station, or its GPS fix is within 200 m of it). New devices start with Stop before and Minutes. Alerts due at the same moment come as one notification. Once Arrived has gone out, the earlier ones aren't sent late.
 - Accuracy: "Stop before" goes by where Metra says the train is, so it's the dependable one. "Minutes" goes by Metra's live prediction and can be a minute out: the server checks every 15 seconds and Metra's data is up to 30 seconds old. For a train with no live data the time comes from the timetable, and the notification says so. "Arrived" uses Metra's vehicle reports, so it comes as soon as Metra's data shows the train there; the server checks every 15 seconds and Metra's data is up to 30 seconds old. With no position for the train it goes by Metra's predicted arrival time (or the timetable) and says so.
 - **Delay updates**: while an alert is set, a notification when Metra's live data shows the train 5+ min later (or earlier) than when you were last told: "Train #1234 now 12 min late (was 6)", with the new time at your stop. On unless you turn it off in Settings.
+- **Alerts at your stop**: if Metra has an alert naming the stop you set 🔔 for (an elevator out, an entrance closed), it's sent once, as "At Central: Elevator out of service". If that stop is also your home or work and Line news already sent it, it isn't sent again. Metra only, and only when Metra names the station in the alert (not just the line).
 - **Just this stop**: **Change** on an alert line of a train's sheet sets which alerts, how many stops or minutes, and delay updates for that alert only. **Use my usual settings** undoes it.
 - **CTA 'L'**: the 🔔 works on a running CTA train's sheet too, with the same alerts. The server follows the run through Train Tracker every 30 seconds. "Arrived" comes when Train Tracker shows the train approaching your station. A CTA delay update means the train is now due at your stop 5+ min later (or sooner) than when you set the alert, since CTA gives no timetable delay. A train that isn't running yet (from the timetable) can't have an alert.
 - Setup: each device gets its **own** ntfy topic automatically, a long random name nobody can guess. On a phone, open ⚙ Settings → Stop alerts, tap **Subscribe in the ntfy app** (or copy the topic into it), then **Send a test alert**. The app tells devices apart by a fingerprint of the device (hardware, screen, browser, language, time zone), worked out once and kept in its browser storage. Clearing the site's data usually gives the same fingerprint, so the device keeps its topic. Two identical phones set up the same way (same model, browser, language and settings) can come out the same; they would then count as one device and share its topic and alerts. A different browser on the same phone counts as another device. **New topic** in the same card replaces a topic you shared by mistake.
@@ -192,8 +193,9 @@ Open `/?kiosk` (e.g. `http://<server>:8080/?kiosk`) on a tablet by the door: onl
 - **Works anywhere.** Phones, tablets and desktops, in dark and light mode, and installable to your home screen.
 - **Opens with no signal.** On the https address (below) the app keeps itself and the last trains it showed on the phone. With no connection it opens straight away on that saved board, marked **Offline** with the time it was saved; trains that have left are dropped. It waits at most 3 s for a slow network before showing the saved copy, then updates when the network answers. Nothing is sent anywhere: the copy stays in the browser.
 - **Schedule-only mode.** Without `METRA_API_TOKEN`, everything runs from the published schedule and train positions are estimated along the tracks. Add the key and the app switches to live data.
-- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, with on-time stats and CSV export. The per-stop detail is kept for `HISTORY_DETAIL_DAYS` (default 90); each day is also summed up as one row per train (how late it reached the end of the line, the most it was late, cancelled or not), and those summaries and the alerts are kept for `HISTORY_DAYS` (default 365). That keeps a year of history to tens of MB instead of about 1 GB.
-- **Home Assistant.** `/api/now` gives the right trip for the time of day, ready for a weekday-morning phone notification ([below](#home-assistant-morning-train-notification)).
+- **History** in SQLite (`/config/history.db`): every realtime prediction, cancellation and alert, and where each train was, with on-time stats and CSV export. The per-stop detail is kept for `HISTORY_DETAIL_DAYS` (default 90); each day is also summed up as one row per train (how late it reached the end of the line, the most it was late, cancelled or not), and those summaries and the alerts are kept for `HISTORY_DAYS` (default 365). That keeps a year of history to tens of MB instead of about 1 GB.
+- **Train positions** in history: each moving train's GPS position every `HISTORY_POSITION_SECONDS` (default 120; a train standing still only every 10 minutes), kept for `HISTORY_DETAIL_DAYS` like the per-stop detail. About 25,000 rows (1.5 MB) a weekday, so 90 days is roughly 130 MB. `0` turns it off. Download with `/api/history/positions.csv`.
+- **Home Assistant.** `/api/commute` (no stations) gives your trip for the time of day, ready for a weekday-morning phone notification ([below](#home-assistant-morning-train-notification)).
 - **Self-hosted map.** Map tiles, fonts and icons come from your server ([The map](#the-map)).
 
 ### Data and licensing
@@ -324,7 +326,8 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 | `WORK_DAYS` | `mon-fri` | Commute days, e.g. `mon-fri`, `mon,tue,thu`. Other days open on the home board. |
 | `TZ` | `America/Chicago` | Container time zone (logs). The app always uses Metra's Chicago time. |
 | `HISTORY_DAYS` | `365` | Days of Metra delay history to keep (0–3650). `0` disables history. |
-| `HISTORY_DETAIL_DAYS` | `90` | Days of per-stop detail to keep (31–3650); older days keep only one summary per train. `/api/history/station` and the CSV export only reach this far back. |
+| `HISTORY_DETAIL_DAYS` | `90` | Days of per-stop detail to keep (31–3650); older days keep only one summary per train. `/api/history/station` and the CSV export only reach this far back. Train positions are kept this long too. |
+| `HISTORY_POSITION_SECONDS` | `120` | Seconds between the train positions saved to history for each moving train (30–3600; Metra's positions change every 30 s). `0` saves none. |
 | `REALTIME_INTERVAL` | `30` | Seconds between realtime polls (30–3600). Metra's minimum is 30. |
 | `STATIC_CHECK_INTERVAL` | `3600` | Seconds between checks for a new schedule (60–86400). Doesn't affect the 30-second train updates. |
 | `STATIC_FULL_REFRESH_DAYS` | `7` | Re-download the whole schedule this often even if Metra says it hasn't changed (0 turns it off). |
@@ -360,7 +363,7 @@ Everything is optional; with nothing set the app runs schedule-only and asks for
 
 > Naperville → Chicago Union Station: 7:12 AM (on time), 7:30 AM (8 min late: Weather), 7:45 AM (scheduled)
 
-[`docs/home-assistant.yaml`](docs/home-assistant.yaml) has a working setup: a REST sensor, a weekday 6:45 AM push notification with the next three trains, and an optional alert if your train becomes late or cancelled. Change the server address, stations, time and `notify.mobile_app_YOUR_PHONE`. For late-train, time-to-leave and service-alert automations and a from/to trip picker card, see the [Home Assistant alerts guide](docs/home-assistant-alerts.md).
+[`docs/home-assistant.yaml`](docs/home-assistant.yaml) is a ready-to-use Home Assistant package (2024.10 or newer): two REST sensors (next train, and its status), a weekday 6:45 AM push notification with the next three trains, and an optional alert when your train turns late or is cancelled (once per change, not every minute it gets later). Change the server address, the time and `notify.mobile_app_YOUR_PHONE`; the steps to add it as a package are at the top of the file. For late-train, time-to-leave and service-alert automations and a from/to trip picker card, see the [Home Assistant alerts guide](docs/home-assistant-alerts.md).
 
 ## API
 
@@ -439,6 +442,7 @@ With `to`, `direction` in the answer says which way the trip goes, and adding a 
 | `GET /api/history/train?route=BNSF&train=1200&days=90` | One train day by day: minutes late at its last stop, worst delay, cancelled. |
 | `GET /api/history/alerts?days=30` | Every alert seen. |
 | `GET /api/history/export.csv?days=30[&end=YYYY-MM-DD]` | Raw history as CSV (see "Exports"). |
+| `GET /api/history/positions.csv?days=1[&end=YYYY-MM-DD]` | Saved train positions as CSV: service date, trip, train number, time, latitude, longitude, Metra's vehicle number (see "Exports"). |
 | `GET /api/locate?lat=&lon=[&accuracy=&heading=&speed=]` | Which running train is at this location: up to 4 `candidates` and `confidence` `high`, `low` or `none` (see "Find my train"). Metres and metres a second; `heading` in degrees from north. Not stored or logged. |
 | `GET /api/stop-alerts` | This device's stop alerts, its timing settings and its own ntfy topic (`subscribe`). All stop-alert calls need the device's id in an `X-Device-Id` header; a new id gets a new topic. |
 | `POST /api/stop-alerts` | `{"trip_id": ..., "stop_index": N}`: alert before stop number `N` of that train (as listed by `/api/trip`; not the first). For a running CTA train: `{"trip_id": "cta:<run>", "station_id": ...}`. A train can have alerts at several stops; asking again for a stop that has one replaces it. Sends a confirmation to the device's topic; `confirmation` is `"sent"` or why it wasn't. |
@@ -473,7 +477,7 @@ The CTA 'L' side is kept apart from Metra: CTA station ids (e.g. `40380` Clark/L
 
 ### Exports
 
-Both CSV exports are streamed a chunk at a time, oldest row first, and one download holds at most `EXPORT_MAX_ROWS` rows (250,000 by default: about 5 days of CTA history, or several weeks of Metra's). If more rows match, you get the **newest** ones, and the response says so in its headers:
+The CSV exports are streamed a chunk at a time, oldest row first, and one download holds at most `EXPORT_MAX_ROWS` rows (250,000 by default: about 5 days of CTA history, or several weeks of Metra's). If more rows match, you get the **newest** ones, and the response says so in its headers:
 
 | Header | Meaning |
 |---|---|

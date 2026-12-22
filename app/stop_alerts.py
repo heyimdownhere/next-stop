@@ -12,7 +12,9 @@ live data the boards use, and sends a notification:
 
 any of them, as each device chooses. On top of those, if Metra's live data
 shows the train getting DELAY_STEP or more later (or earlier) than when you
-were last told, a delay update is sent ("delays", on unless turned off).
+were last told, a delay update is sent ("delays", on unless turned off), and
+a Metra alert naming your stop (an elevator out, an entrance closed) is sent
+once, as Line news does for home and work.
 
 CTA 'L' trains work the same way (trip id "cta:<run>"): the server follows the
 run through Train Tracker every CTA_EVERY seconds. Its stops are matched by
@@ -89,6 +91,7 @@ RETRY_AFTER = 30          # seconds before a failed notification is tried again
 MAX_WATCHES = 20          # per device
 MAX_DEVICES = 200
 GIVE_UP_AFTER = 6 * 3600  # a watch older than this is dropped, whatever happened
+NEWS_KEEP = 2 * 86400     # s: an alert told to a device isn't told again for this long
 SEND_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 # What the app sends: 32 hex characters from the browser's random generator.
 DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -223,6 +226,16 @@ def make_notifier(settings: Settings) -> Notifier | None:
     if settings.home_assistant_url and settings.home_assistant_token:
         return HomeAssistantNotifier(settings.home_assistant_url, settings.home_assistant_token)
     return NtfyNotifier(settings.ntfy_url, settings.ntfy_token)
+
+
+def station_alert_text(tracker: Tracker, station_id: str, a: dict) -> tuple[str, str]:
+    """(title, message) for a Metra alert naming a station: an elevator out, an
+    entrance closed, a platform moved. Used for your stop and for home/work."""
+    name = tracker.station_label(station_id)
+    text = a["description"] if a["description"] and a["description"] != a["header"] else ""
+    # Metra's alerts often start with the station's name already.
+    title = a["header"] if a["header"].lower().startswith(name.lower()) else f"At {name}: {a['header']}"
+    return title, (text[:400] or a["header"]) + " (Metra alert)"
 
 
 # ---- devices and the trains they watch ----------------------------------------------------
@@ -775,6 +788,38 @@ class StopAlerts:
                 f"(timetable {self._fmt(st['scheduled'])}). Time: {self._source(d)}.")
         return delay, title, body
 
+    def station_news(self, w: Watch, device: Device, alerts: list[dict]) -> list[tuple[str, str, str]]:
+        """Metra alerts naming this watch's station that the device hasn't been
+        told about: (key, title, message). The key is shared with Line news, so
+        an alert at a stop that is also home or work is only sent once."""
+        if w.cta or not w.station_id:
+            return []
+        out = []
+        for a in alerts:
+            key = f"alert:{a['id']}"
+            if w.station_id in a.get("station_ids", ()) and key not in device.news_sent:
+                out.append((key, *station_alert_text(self.tracker, w.station_id, a)))
+        return out
+
+    async def _send_station_news(self, w: Watch, device: Device, alerts: list[dict], now: float) -> bool:
+        """Send station_news for a watch. Returns whether the device changed."""
+        assert self.notifier is not None
+        changed = False
+        for key, sent_at in list(device.news_sent.items()):
+            if key.startswith("alert:") and now - sent_at > NEWS_KEEP:
+                del device.news_sent[key]
+                changed = True
+        for key, title, message in self.station_news(w, device, alerts):
+            try:
+                await self.notifier.send(self.address(device), title, message, tags=("warning",))
+            except Exception as exc:  # noqa: BLE001  (not marked sent: tried again next check)
+                log.warning("Stop alert for %s: station alert not sent: %s", w.stop_name, str(exc) or exc.__class__.__name__)
+                continue
+            log.info("Stop alert sent: %s", title)
+            device.news_sent[key] = now
+            changed = True
+        return changed
+
     def finished(self, w: Watch, d: dict, now: float) -> bool:
         st = d["stops"][w.stop_index]
         return (st["passed"] or now > st["time"] + 20 * 60
@@ -789,6 +834,8 @@ class StopAlerts:
         # A train with alerts at several stops gets one delay update, from its first such stop
         # (the others note the new delay): so the watches are taken in order of stop.
         delay_told: dict[tuple[str, str], int] = {}
+        station_alerts: list[dict] | None = None  # Metra's alerts, looked up once per check
+        devices_changed = False
         for w in sorted(self.watches.values(), key=lambda w: (w.device_id, w.trip_id, w.stop_index)):
             device = self.devices.get(w.device_id)
             if w.cta and now - w.last_look < CTA_EVERY - 1:
@@ -814,6 +861,11 @@ class StopAlerts:
                 self.watches.pop(w.id, None)
                 changed = True
                 continue
+            if not w.cta and w.station_id and self.notifier and not self.finished(w, d, now):
+                if station_alerts is None:
+                    station_alerts = [a for a in self.tracker.alerts(now) if a.get("station_ids")]
+                if station_alerts and await self._send_station_news(w, device, station_alerts, now):
+                    devices_changed = True
             device = self.effective(w, device)
             if w.cta:
                 arrived = self.cta_arrival(w, d)
@@ -865,9 +917,12 @@ class StopAlerts:
             if w.id in self.watches and (("arrived" in w.sent and w.cta) or self.finished(w, d, now)):
                 self.watches.pop(w.id, None)
                 changed = True
-        if changed:
+        if changed or devices_changed:
             with self._lock:
-                self._save()
+                if changed:
+                    self._save()
+                if devices_changed:
+                    self._save_devices()
 
     async def _cta_state(self, w: Watch, now: float) -> dict | None:
         """The CTA train now, with w.stop_index pointing at the watched station
