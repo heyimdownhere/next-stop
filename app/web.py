@@ -1,10 +1,11 @@
-"""The web side that isn't data: the page itself, static files, and the small
-safety layers every response goes through."""
+"""The web side that isn't data: the page itself, static files, and the safety
+layers every response goes through."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -21,11 +22,11 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .util import StaticBody
+
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
-# Outside servers the page may load map pictures and styles from. Only the
-# optional online backgrounds use them (see web/map.js); the default map,
-# its fonts and all train data come from this server.
+# Only the optional online map backgrounds (see web/map.js) load from outside.
 ONLINE_MAP_HOSTS = "https://tiles.openfreemap.org https://server.arcgisonline.com https://*.tiles.openrailwaymap.org"
 
 # index.html links each script/stylesheet as "file?v=<content hash>", so the browser
@@ -42,10 +43,9 @@ VENDOR_PATH = re.compile(r"vendor/(?P<lib>[A-Za-z0-9_-]+)@[0-9a-f]{1,40}/(?P<res
 
 def vendor_stamp(lib_dir: Path) -> str:
     """Changes whenever any file in a vendor library's folder does."""
-    h = hashlib.sha1()
     # Browsers keep a vendor file's headers for a year along with it, so a new
     # policy for scripts needs new addresses too.
-    h.update(SCRIPT_CSP.encode())
+    h = hashlib.sha1(SCRIPT_CSP.encode())
     for f in sorted(lib_dir.iterdir()):
         if f.is_file():
             st = f.stat()
@@ -63,10 +63,9 @@ def _script_hashes(page: str) -> str:
 # nothing may load, and no site may show it in a frame.
 DEFAULT_CSP = "default-src 'none'; frame-ancestors 'none'"
 
-# Sent with the app's own scripts. A script started as a worker (MapLibre's
-# tile worker) runs under the policy of its own response, not the page's, so
-# with DEFAULT_CSP it could fetch nothing and the map stayed blank. This lets a
-# worker do what the page lets the map do, and nothing more.
+# Sent with the app's own scripts. A worker (MapLibre's tile worker) runs under the
+# policy of its own response, not the page's: with DEFAULT_CSP it could fetch nothing
+# and the map would stay blank. This allows what the page allows the map, no more.
 SCRIPT_CSP = "; ".join([
     "default-src 'none'",
     "script-src 'self'",
@@ -91,17 +90,12 @@ def docs_security_policy(page: str) -> str:
 
 
 def content_security_policy(page: str) -> str:
-    """What the page is allowed to load and run.
-
-    Scripts: only this server's own files, plus the one small script written
-    into index.html (allowed by its hash). So if text from a transit agency
-    (an alert, a station name) ever slipped through unescaped, the browser
-    still would not run it.
-    """
-    hashes = _script_hashes(page)
+    """What the page may load and run. Scripts: only this server's own files, plus
+    the one in index.html (by its hash), so text from a transit agency that ever
+    slipped through unescaped still wouldn't run."""
     return "; ".join([
         "default-src 'self'",
-        f"script-src 'self' {hashes}".rstrip(),
+        f"script-src 'self' {_script_hashes(page)}".rstrip(),
         "style-src 'self' 'unsafe-inline'",
         f"img-src 'self' data: blob: {ONLINE_MAP_HOSTS}",
         f"connect-src 'self' {ONLINE_MAP_HOSTS}",
@@ -117,18 +111,24 @@ def content_security_policy(page: str) -> str:
 
 class IndexPage:
     """index.html with versioned asset links and its security policy, rebuilt
-    only when a file changes. It has an ETag, so opening the app again gets an
-    empty 304 while nothing changed, and is gzipped once per version."""
+    only when a file changes."""
 
     def __init__(self, web_dir: Path = WEB_DIR):
         self.dir = web_dir
-        self._key: tuple | None = None
-        self._body = b""
-        self._gz: bytes | None = None
-        self._etag = ""
-        self._csp = ""
+        self._built: tuple[tuple, StaticBody] | None = None
 
-    def response(self, request: Request | None = None) -> Response:
+    def _stamped(self, m: re.Match) -> str:
+        """A link to one of our files, with its version in it."""
+        f = self.dir / m.group("path")
+        if not f.is_file():
+            return m.group(0)
+        if v := VENDOR_REF.fullmatch(m.group("path")):
+            lib = vendor_stamp(self.dir / "vendor" / v.group("lib"))
+            return f'{m.group("attr")}="vendor/{v.group("lib")}@{lib}/{v.group("rest")}"'
+        digest = hashlib.sha1(f.read_bytes()).hexdigest()[:10]
+        return f'{m.group("attr")}="{m.group("path")}?v={digest}"'
+
+    def response(self, request: Request) -> Response:
         page_path = self.dir / "index.html"
         page = page_path.read_text()
         files = [page_path] + [self.dir / m.group("path") for m in ASSET_REF.finditer(page)]
@@ -136,42 +136,20 @@ class IndexPage:
                 if (v := VENDOR_REF.fullmatch(m.group("path")))}
         key = (tuple((f, f.stat().st_mtime_ns) for f in files if f.exists()),
                tuple((d, vendor_stamp(d)) for d in sorted(libs) if d.is_dir()))
-        if key != self._key:
-            def stamp(m: re.Match) -> str:
-                f = self.dir / m.group("path")
-                if not f.is_file():
-                    return m.group(0)
-                v = VENDOR_REF.fullmatch(m.group("path"))
-                if v:
-                    lib = vendor_stamp(self.dir / "vendor" / v.group("lib"))
-                    return f'{m.group("attr")}="vendor/{v.group("lib")}@{lib}/{v.group("rest")}"'
-                digest = hashlib.sha1(f.read_bytes()).hexdigest()[:10]
-                return f'{m.group("attr")}="{m.group("path")}?v={digest}"'
-            body = ASSET_REF.sub(stamp, page).encode()
-            self._body, self._gz, self._csp, self._key = body, None, content_security_policy(page), key
-            self._etag = 'W/"' + hashlib.sha1(body).hexdigest()[:20] + '"'
-        headers = {"Cache-Control": "no-cache", "Content-Security-Policy": self._csp, "ETag": self._etag}
-        if request is not None:
-            if self._etag in [t.strip() for t in request.headers.get("if-none-match", "").split(",")]:
-                return Response(status_code=304, headers=headers)
-            if "gzip" in request.headers.get("accept-encoding", ""):
-                if self._gz is None:
-                    self._gz = gzip.compress(self._body, 9, mtime=0)
-                return Response(self._gz, media_type="text/html; charset=utf-8",
-                                headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
-        return Response(self._body, media_type="text/html; charset=utf-8", headers=headers)
+        if self._built is None or self._built[0] != key:
+            body = ASSET_REF.sub(self._stamped, page).encode()
+            self._built = key, StaticBody(body, "text/html; charset=utf-8",
+                                          {"Content-Security-Policy": content_security_policy(page)})
+        return self._built[1].response(request)
 
 
-# Text files worth compressing. Each is compressed once (at the best level) and
-# kept in memory, instead of again on every download.
 COMPRESSIBLE = (".js", ".mjs", ".css", ".svg", ".json", ".webmanifest", ".txt")
-class WebFiles(StaticFiles):
-    """Static files.
 
-    Versioned links (file?v=... and vendor/<lib>@<stamp>/file, see VENDOR_REF)
-    are cached for a year; anything else is re-checked. Text files go out
-    gzip-compressed from a copy made once.
-    """
+
+class WebFiles(StaticFiles):
+    """Static files. Versioned links (file?v=... and vendor/<lib>@<stamp>/file, see
+    VENDOR_REF) are cached for a year; anything else is re-checked. Text files are
+    gzipped once, at the best level, and kept in memory."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -217,11 +195,16 @@ class WebFiles(StaticFiles):
 
 
 # ---- safety layers (plain ASGI: no per-request overhead to speak of) ---------------------
+async def refuse(send: Send, status: int, detail: str, *headers: tuple[bytes, bytes]) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers]})
+    await send({"type": "http.response.body", "body": body})
+
+
 class SecurityHeaders:
-    """Headers every response gets: browsers must not guess content types, the
-    app's address isn't passed on to other sites when a link is followed, no
-    other site may frame it, and only it may ask for your location (the map's
-    "where am I" button)."""
+    """Headers every response gets. Only this app may ask for your location (the
+    map's "where am I" button)."""
 
     HEADERS = [
         (b"x-content-type-options", b"nosniff"),
@@ -251,19 +234,12 @@ class SecurityHeaders:
 
 
 class BodyLimit:
-    """Refuse request bodies over `max_bytes`. The only thing a client ever
-    sends is a few settings, so anything large is a mistake or an attack."""
+    """Refuse request bodies over `max_bytes`: clients only ever send a few settings."""
 
     def __init__(self, app: ASGIApp, max_bytes: int = 64 * 1024):
         self.app = app
         self.max_bytes = max_bytes
-
-    async def _too_large(self, send: Send) -> None:
-        body = json.dumps({"detail": f"Request body too large (limit {self.max_bytes // 1024} KB)"}).encode()
-        await send({"type": "http.response.start", "status": 413, "headers": [
-            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-            (b"connection", b"close")]})
-        await send({"type": "http.response.body", "body": body})
+        self.detail = f"Request body too large (limit {max_bytes // 1024} KB)"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
@@ -271,7 +247,7 @@ class BodyLimit:
             return
         declared = dict(scope["headers"]).get(b"content-length", b"")
         if declared.isdigit() and int(declared) > self.max_bytes:
-            await self._too_large(send)
+            await refuse(send, 413, self.detail, (b"connection", b"close"))
             return
         seen = 0
 
@@ -283,18 +259,10 @@ class BodyLimit:
                 if seen > self.max_bytes:
                     # No length was declared (chunked): stop reading. The route
                     # turns this into a 413 answer.
-                    raise HTTPException(413, f"Request body too large (limit {self.max_bytes // 1024} KB)")
+                    raise HTTPException(413, self.detail)
             return message
 
         await self.app(scope, limited_receive, send)
-
-
-
-def _plain_response(status: int, detail: str, extra: list | None = None) -> tuple[dict, dict]:
-    body = json.dumps({"detail": detail}).encode()
-    start = {"type": "http.response.start", "status": status, "headers": [
-        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *(extra or [])]}
-    return start, {"type": "http.response.body", "body": body}
 
 
 class HostCheck:
@@ -319,7 +287,6 @@ class HostCheck:
         self.names = {h for h in allowed if not h.startswith("*.")} | set(access)
         self.suffixes = tuple(h[1:] for h in allowed if h.startswith("*."))
         self.default = not allowed
-        self.access = frozenset(access)
 
     @staticmethod
     def host_name(raw: str) -> str:
@@ -329,15 +296,13 @@ class HostCheck:
         return raw.rsplit(":", 1)[0] if raw.count(":") == 1 else raw
 
     def allows(self, host: str) -> bool:
-        if self.any or host in self.LOCAL or host in self.access:
+        if self.any or host in self.LOCAL or host in self.names or host.endswith(self.suffixes):
             return True
         if self.default:
-            try:
+            with contextlib.suppress(ValueError):
                 ipaddress.ip_address(host)
                 return True
-            except ValueError:
-                return host.endswith(".ts.net")
-        return host in self.names or host.endswith(self.suffixes)
+        return self.default and host.endswith(".ts.net")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket") or self.any:
@@ -346,10 +311,8 @@ class HostCheck:
         raw = dict(scope["headers"]).get(b"host", b"").decode("latin-1")
         if self.allows(self.host_name(raw)):
             await self.app(scope, receive, send)
-            return
-        start, body = _plain_response(400, "Unknown host name. Add the name you open the app by to ALLOWED_HOSTS.")
-        await send(start)
-        await send(body)
+        else:
+            await refuse(send, 400, "Unknown host name. Add the name you open the app by to ALLOWED_HOSTS.")
 
 
 class AdminToken:
@@ -368,20 +331,15 @@ class AdminToken:
         given = dict(scope["headers"]).get(b"x-admin-token", b"")
         if hmac.compare_digest(given, self.token):
             await self.app(scope, receive, send)
-            return
-        start, body = _plain_response(401, "This server needs its admin token to change settings.")
-        await send(start)
-        await send(body)
+        else:
+            await refuse(send, 401, "This server needs its admin token to change settings.")
 
 
 class ClientLimit:
     """Spam protection: each client (IP address) may make at most `per_minute`
     API requests a minute, in bursts of up to a fifth of that. Beyond it,
-    requests are refused with 429 until the allowance refills.
-
-    Ordinary use never gets near it: the app's page makes about 7 requests when
-    it opens and 3 every 30 seconds after. It only stops something hitting the
-    server over and over (a stuck script, a reload loop, a flood).
+    requests are refused with 429 until the allowance refills. The app's page makes
+    about 7 requests when it opens and 3 every 30 seconds after.
 
     Only /api/ and the map's fonts and icons count: map tiles and the app's
     files are cheap, and one map view asks for dozens of tiles at once.
@@ -405,9 +363,7 @@ class ClientLimit:
             self._checked = now
             for k in [k for k, (_, seen) in self._clients.items() if now - seen > self.FORGET_AFTER]:
                 del self._clients[k]
-        c = self._clients.get(key)
-        if c is None:
-            c = self._clients[key] = [self.burst, now]
+        c = self._clients.setdefault(key, [self.burst, now])
         c[0] = min(self.burst, c[0] + (now - c[1]) * self.rate)
         c[1] = now
         if c[0] < 1:
@@ -426,8 +382,5 @@ class ClientLimit:
         if (scope["type"] != "http" or not scope["path"].startswith(self.PREFIXES)
                 or self.allow(self.client_key(scope), time.monotonic())):
             await self.app(scope, receive, send)
-            return
-        start, body = _plain_response(429, "Too many requests. Slow down and try again in a moment.",
-                                      [(b"retry-after", b"1")])
-        await send(start)
-        await send(body)
+        else:
+            await refuse(send, 429, "Too many requests. Slow down and try again in a moment.", (b"retry-after", b"1"))

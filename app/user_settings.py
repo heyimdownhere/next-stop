@@ -1,10 +1,8 @@
 """Small server-side settings (e.g. the home station), one set per account.
 
-The owner's settings are the file given (e.g. /config/settings.json), as
-before accounts existed. Each other account (see app/identity.py) has its own
-copy in /config/users/<key>/<same name>, where <key> is a hash of the email.
-Which one is used follows the account of the request being handled
-(identity.current_user; background tasks set it with identity.as_user).
+The owner's are the file given (e.g. /config/settings.json). Each other account
+(see app/identity.py) has its own in /config/users/<key>/<same name>, where <key>
+is a hash of the email. identity.current_user says which one is used.
 """
 
 from __future__ import annotations
@@ -73,23 +71,18 @@ class SettingsFile:
 class UserSettings:
     """The settings file of the current account."""
 
-    def __init__(self, path: Path, users_dir: Path | None = None):
+    def __init__(self, path: Path):
         self.path = path
-        self.users_dir = users_dir or path.parent / "users"
-        self._owner = SettingsFile(path)
-        self._files: dict[str, SettingsFile] = {}
+        self._files: dict[str | None, SettingsFile] = {None: SettingsFile(path)}
         self._lock = threading.Lock()
 
     def file(self) -> SettingsFile:
         email = current_user.get()
-        if not email:
-            return self._owner
-        key = user_key(email)
+        key = user_key(email) if email else None
         with self._lock:
-            f = self._files.get(key)
-            if f is None:
-                f = self._files[key] = SettingsFile(self.users_dir / key / self.path.name)
-            return f
+            if key and key not in self._files:
+                self._files[key] = SettingsFile(self.path.parent / "users" / key / self.path.name)
+            return self._files[key]
 
     def load(self) -> dict:
         return self.file().load()

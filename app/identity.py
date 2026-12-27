@@ -1,19 +1,16 @@
 """Who is asking: accounts through Cloudflare Access.
 
-With ACCESS_HOSTS set, the app can be opened from the internet behind
-Cloudflare Access. Access signs every request it lets through with a JWT in
-the Cf-Access-Jwt-Assertion header. For those host names this module checks
-that token (signature, audience, issuer, expiry) and takes the person's email
-from it. Without a valid token, the request is refused: a request for a
-public name that didn't come through Access must never reach the app.
+Access signs every request it lets through with a JWT in the
+Cf-Access-Jwt-Assertion header. For ACCESS_HOSTS that token is checked
+(signature, audience, issuer, expiry) and the person's email taken from it. A
+request for one of those names without a valid token must never reach the app.
 
-Each email is its own account: its own home/work settings and stop alerts.
-OWNER_EMAIL, and every request by any other name (the LAN, Tailscale), is
-the owner, who keeps the settings and devices the app had before accounts.
+Each email is its own account, with its own home/work settings and stop alerts.
+OWNER_EMAIL, and every request by any other name (the LAN, Tailscale), is the owner.
 
-The signature is checked here with the standard library (RSA PKCS#1 v1.5,
-SHA-256, the only algorithm Access uses), so no crypto package is needed.
-The padded message is rebuilt in full and compared as a whole, never parsed.
+The signature is checked with the standard library (RSA PKCS#1 v1.5, SHA-256, the
+only algorithm Access uses). The padded message is rebuilt in full and compared as
+a whole, never parsed.
 """
 
 from __future__ import annotations
@@ -33,7 +30,7 @@ from typing import Any, Iterator
 import httpx2 as httpx
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .web import HostCheck
+from .web import HostCheck, refuse
 
 log = logging.getLogger("metra.identity")
 
@@ -50,6 +47,7 @@ def as_user(user: str | None) -> Iterator[None]:
         yield
     finally:
         current_user.reset(reset)
+
 
 HEADER = b"cf-access-jwt-assertion"
 LEEWAY = 60                  # s of clock difference allowed on exp/nbf
@@ -176,11 +174,8 @@ class AccessVerifier:
 
 
 class Identity:
-    """Sets `current_user` (and scope["state"]["email"]) for each request.
-
-    For ACCESS_HOSTS a valid Access token is required; the owner's email maps
-    to the owner. Any other host name is the owner, as before accounts.
-    """
+    """Sets `current_user` (and scope["state"]["email"]) for each request. For
+    ACCESS_HOSTS a valid Access token is required; any other host name is the owner."""
 
     def __init__(self, app: ASGIApp, hosts: tuple[str, ...] = (), verifier: AccessVerifier | None = None,
                  owner_email: str | None = None):
@@ -189,37 +184,26 @@ class Identity:
         self.verifier = verifier
         self.owner = (owner_email or "").strip().lower() or None
 
-    async def _refuse(self, send: Send, detail: str) -> None:
-        body = json.dumps({"detail": detail}).encode()
-        await send({"type": "http.response.start", "status": 403, "headers": [
-            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-            (b"cache-control", b"no-store")]})
-        await send({"type": "http.response.body", "body": body})
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         headers = dict(scope["headers"])
         host = HostCheck.host_name(headers.get(b"host", b"").decode("latin-1"))
-        user: str | None = None
+        no_store = (b"cache-control", b"no-store")
         email: str | None = None
         if host in self.hosts:
             if self.verifier is None:
-                await self._refuse(send, "Sign-in isn't set up on this server (ACCESS_TEAM / ACCESS_AUD).")
+                await refuse(send, 403, "Sign-in isn't set up on this server (ACCESS_TEAM / ACCESS_AUD).", no_store)
                 return
             token = headers.get(HEADER, b"").decode("latin-1")
             try:
                 email = await self.verifier.email(token)
             except TokenError as exc:
                 log.info("Refused a request for %s: %s", host, exc)
-                await self._refuse(send, "Please sign in again (reload the page).")
+                await refuse(send, 403, "Please sign in again (reload the page).", no_store)
                 return
-            user = None if email == self.owner else email
         state = scope.setdefault("state", {})
         state["email"], state["via_access"] = email, host in self.hosts
-        reset = current_user.set(user)
-        try:
+        with as_user(None if email == self.owner else email):
             await self.app(scope, receive, send)
-        finally:
-            current_user.reset(reset)

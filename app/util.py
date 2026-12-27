@@ -1,9 +1,4 @@
-"""Small helpers shared by every part of the server.
-
-One copy of the things each transit system needs: safe file writes, reading
-a secret from the environment, short-lived caches, reading a cached schedule
-without running code from it, and JSON/CSV responses.
-"""
+"""Small helpers shared by every part of the server."""
 
 from __future__ import annotations
 
@@ -21,9 +16,9 @@ import re
 import threading
 import time
 from datetime import datetime, tzinfo
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Sequence
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -33,7 +28,10 @@ NO_STORE = {"Cache-Control": "no-store"}
 _MISSING = object()
 
 
-# ---- files -------------------------------------------------------------------------
+log = logging.getLogger(__name__)
+
+
+# ---- geometry ----------------------------------------------------------------------
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Metres between two points."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
@@ -50,11 +48,69 @@ def initial_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     return (math.degrees(math.atan2(y, x)) + 360) % 360
 
 
+def nearest_on_path(points: Sequence[tuple[float, float] | None], lat: float, lon: float, lo: int = 0,
+                    hi: int | None = None) -> tuple[float, int, float] | None:
+    """Where a path of (lat, lon) points comes closest to lat/lon, looking at
+    segments lo..hi-1: (distance² in m², segment, fraction along it). Segments
+    with an unknown end (None) are left out; None if there are no others."""
+    coslat = math.cos(math.radians(lat))
+    best = None
+    for i in range(lo, len(points) - 1 if hi is None else hi):
+        a, b = points[i], points[i + 1]
+        if a is None or b is None:
+            continue
+        ax, ay = (a[1] - lon) * 111320 * coslat, (a[0] - lat) * 110540
+        dx, dy = (b[1] - lon) * 111320 * coslat - ax, (b[0] - lat) * 110540 - ay
+        seg2 = dx * dx + dy * dy
+        f = 0.0 if seg2 == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / seg2))
+        px, py = ax + f * dx, ay + f * dy
+        d2 = px * px + py * py
+        if best is None or d2 < best[0]:
+            best = (d2, i, f)
+    return best
+
+
+# ---- files, secrets and background work ----------------------------------------------
 def atomic_write(path: Path, content: bytes) -> None:
     """Write a file so a crash never leaves it half-written."""
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(content)
     os.replace(tmp, path)
+
+
+async def save_download(response, path: Path, limit: int, what: str) -> None:
+    """Write a streamed answer straight to disk, never whole into memory."""
+    size = 0
+    with path.open("wb") as fh:
+        async for chunk in response.aiter_bytes(1 << 16):
+            size += len(chunk)
+            if size > limit:
+                raise ValueError(f"the {what} is larger than {limit >> 20} MB")
+            fh.write(chunk)
+
+
+class Repeating:
+    """Calls `work` every `seconds` in the background. An error is logged and it carries on."""
+
+    def __init__(self, work: Callable[[], Awaitable[Any]], seconds: float, name: str):
+        self.work, self.seconds, self.name = work, seconds, name
+        self._task: asyncio.Task | None = None
+
+    async def _loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.seconds)
+            try:
+                await self.work()
+            except Exception:
+                log.exception("Checking %s failed", self.name)
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._loop(), name=self.name)
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
 
 
 def read_secret(name: str, warnings: list[str], fallback: str) -> str | None:
@@ -76,9 +132,7 @@ def read_secret(name: str, warnings: list[str], fallback: str) -> str | None:
 
 def mask(secret: str | None, unset: str) -> str:
     """How a secret is shown in the startup log: never the value itself."""
-    if not secret:
-        return unset
-    return f"set ({len(secret)} chars)"
+    return f"set ({len(secret)} chars)" if secret else unset
 
 
 # ---- values from outside feeds that end up in the page ------------------------------
@@ -99,13 +153,9 @@ def safe_url(value: str | None) -> str | None:
     return v if re.match(r"https?://", v, re.IGNORECASE) else None
 
 
-# Unpacked size a schedule zip may have. CTA's whole feed (buses included) is
-# well under 1 GB; anything bigger is a broken or hostile file.
-MAX_UNZIPPED = 1024 * 1024 * 1024
-
-
-def check_zip_size(zf, limit: int = MAX_UNZIPPED) -> None:
-    """Refuse a zip that would unpack to more than `limit` bytes (a zip bomb)."""
+def check_zip_size(zf, limit: int = 1 << 30) -> None:
+    """Refuse a zip that would unpack to more than `limit` bytes (a zip bomb).
+    CTA's whole feed, buses included, is well under 1 GB."""
     total = sum(i.file_size for i in zf.infolist())
     if total > limit:
         raise ValueError(f"it would unpack to {total >> 20} MB (limit {limit >> 20} MB)")
@@ -127,11 +177,8 @@ _PLAIN = frozenset({("datetime", "date"), ("builtins", "frozenset"), ("builtins"
 
 
 def load_cache_file(path: Path, classes: Iterable[type], extra: set[tuple[str, str]] | None = None) -> Any:
-    """Read a schedule cache written by this app.
-
-    Only the given classes (plus dates and sets) may be created while reading,
-    so a tampered file in /config can't make the server run code.
-    """
+    """Read a schedule cache written by this app. Only the given classes (plus dates
+    and sets) may be created, so a tampered file in /config can't run code."""
     allowed = _PLAIN | {(c.__module__, c.__qualname__) for c in classes} | (extra or set())
     with path.open("rb") as fh:
         return _AllowListUnpickler(fh, frozenset(allowed)).load()
@@ -140,10 +187,9 @@ def load_cache_file(path: Path, classes: Iterable[type], extra: set[tuple[str, s
 # ---- caches ------------------------------------------------------------------------
 @lru_cache(maxsize=8)
 def hhmm_in(tz: tzinfo) -> Callable[[float], str]:
-    """A function giving the local "HH:MM" of a timestamp in `tz`, for the
-    history stats, which convert every row they read. The UTC offset is worked
-    out once per hour of clock time: clocks only change on the hour (US
-    zones change at 2 AM local, which is a whole UTC hour)."""
+    """A fast function giving the local "HH:MM" of a timestamp in `tz`: the history
+    stats convert every row they read. The UTC offset is worked out once per hour,
+    since clocks only change on the hour."""
 
     @lru_cache(maxsize=20000)
     def offset(hour: int) -> int:
@@ -242,12 +288,8 @@ class SingleFlight:
 
 # ---- logging -----------------------------------------------------------------------
 class RedactSecrets(logging.Filter):
-    """Blank API keys out of log lines.
-
-    CTA's Train Tracker takes the key in the address (?key=...), and HTTP
-    libraries log addresses. Attached to the log handlers, so it covers every
-    logger, whatever wrote the line.
-    """
+    """Blank API keys out of log lines: CTA's Train Tracker takes the key in the
+    address (?key=...), and HTTP libraries log addresses."""
 
     PATTERN = re.compile(r"([?&]key=)[^&\s\"']+")
     # Find my train: the phone's location stays out of the log (access log lines).
@@ -260,7 +302,10 @@ class RedactSecrets(logging.Filter):
             return True
         if "key=" not in msg and "lat=" not in msg:
             return True
-        clean = lambda text: self.LOCATION.sub(r"\1***", self.PATTERN.sub(r"\1***", text))  # noqa: E731
+
+        def clean(text: str) -> str:
+            return self.LOCATION.sub(r"\1***", self.PATTERN.sub(r"\1***", text))
+
         if record.name == "uvicorn.access" and isinstance(record.args, tuple):
             # uvicorn's access log formatter unpacks the arguments (client, method,
             # path, ...): blank the values inside them and keep their shape.
@@ -272,8 +317,7 @@ class RedactSecrets(logging.Filter):
 
 def install_redaction() -> None:
     """Put the filter on every handler in use now (ours and uvicorn's)."""
-    names = ["", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx2", "httpcore2"]
-    for name in names:
+    for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx2", "httpcore2"):
         logger = logging.getLogger(name)
         for target in (logger, *logger.handlers):
             if not any(isinstance(f, RedactSecrets) for f in target.filters):
@@ -282,7 +326,7 @@ def install_redaction() -> None:
 
 # ---- responses ---------------------------------------------------------------------
 def _finite(v: Any) -> Any:
-    """NaN and infinities become null, as orjson wrote them (browsers can't read NaN)."""
+    """NaN and infinities become null: browsers can't read NaN."""
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, dict):
@@ -293,19 +337,16 @@ def _finite(v: Any) -> Any:
 
 
 def dumps(data: Any) -> bytes:
-    """Compact UTF-8 JSON; non-string keys become strings, as orjson's OPT_NON_STR_KEYS did."""
+    """Compact UTF-8 JSON. Standard library on purpose: orjson 3.13.0 has open
+    memory-safety advisories (PYSEC-2026-4403..4406) with no fixed release yet."""
+    encode = partial(json.dumps, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     try:
-        text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        return encode(data).encode()
     except ValueError:  # a NaN or infinity somewhere: rare, so only then walk the data
-        text = json.dumps(_finite(data), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-    return text.encode()
+        return encode(_finite(data)).encode()
 
 
 class FastJSONResponse(JSONResponse):
-    """Compact JSON (no spaces) for every answer. orjson was used here for speed,
-    but its 3.13.0 has open memory-safety advisories (PYSEC-2026-4403..4406, no
-    fixed release yet), so this uses the standard library until there is one."""
-
     def render(self, content: Any) -> bytes:
         return dumps(content)
 
@@ -315,18 +356,17 @@ def json_response(data: Any, status: int = 200, headers: dict | None = None) -> 
     return FastJSONResponse(data, status_code=status, headers=headers or NO_STORE)
 
 
-class StaticJson:
-    """A JSON answer that only changes when the schedule does.
+class StaticBody:
+    """An answer that rarely changes (the page, or JSON that follows the schedule).
 
-    It is turned into bytes once, and gzip-compressed once (the first time a
-    browser that takes gzip asks), not again on every download: the line
-    shapes are 170-220 KB. Browsers keep it and ask "still the same?" with its
-    ETag; the answer is then an empty 304 instead of the whole body.
+    Gzipped once, the first time it's asked for, not on every download: the line
+    shapes are 170-220 KB. With its ETag, a browser that still has it gets an
+    empty 304.
     """
 
-    def __init__(self, data: Any, headers: dict | None = None):
-        self.body = dumps(data)
-        self.etag = 'W/"' + hashlib.sha1(self.body).hexdigest()[:20] + '"'
+    def __init__(self, body: bytes, media_type: str, headers: dict | None = None):
+        self.body, self.media_type = body, media_type
+        self.etag = 'W/"' + hashlib.sha1(body).hexdigest()[:20] + '"'
         self.headers = {"Cache-Control": "no-cache", "ETag": self.etag, **(headers or {})}
         self._gz: bytes | None = None
 
@@ -338,9 +378,14 @@ class StaticJson:
             if self._gz is None:
                 self._gz = gzip.compress(self.body, 9, mtime=0)
             # Already compressed: GZipMiddleware leaves it alone.
-            return Response(self._gz, media_type="application/json",
+            return Response(self._gz, media_type=self.media_type,
                             headers={**self.headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
-        return Response(self.body, media_type="application/json", headers=self.headers)
+        return Response(self.body, media_type=self.media_type, headers=self.headers)
+
+
+class StaticJson(StaticBody):
+    def __init__(self, data: Any, headers: dict | None = None):
+        super().__init__(dumps(data), "application/json", headers)
 
 
 # CSV exports read a lot of rows: at most this many run at once.
@@ -351,25 +396,23 @@ class _Slot:
     """One export's place, given back once (when the download ends, or when
     it's dropped without ever starting)."""
 
-    def __init__(self, sem: threading.BoundedSemaphore):
-        self.sem, self.held = sem, True
+    held = True
 
     def release(self) -> None:
         if self.held:
             self.held = False
-            self.sem.release()
+            EXPORT_SLOTS.release()
 
     __del__ = release
 
 
 def csv_response(filename: str, columns: list[str], rows: Iterable[dict],
-                 headers: dict | None = None,
-                 slots: threading.BoundedSemaphore | None = EXPORT_SLOTS) -> StreamingResponse:
+                 headers: dict | None = None) -> StreamingResponse:
     """Stream rows as a CSV download, a chunk at a time. Refused (429) while
     the other export slots are in use."""
-    if slots is not None and not slots.acquire(blocking=False):
+    if not EXPORT_SLOTS.acquire(blocking=False):
         raise HTTPException(429, "Other exports are running. Try again when they finish.")
-    slot = _Slot(slots) if slots is not None else None
+    slot = _Slot()
 
     def gen():
         try:
@@ -384,8 +427,7 @@ def csv_response(filename: str, columns: list[str], rows: Iterable[dict],
                     buf.truncate()
             yield buf.getvalue()
         finally:
-            if slot is not None:
-                slot.release()
+            slot.release()
 
     return StreamingResponse(gen(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="{filename}"', **NO_STORE, **(headers or {})})
