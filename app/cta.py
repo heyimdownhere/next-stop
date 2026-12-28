@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 RECORD_INTERVAL = 30   # seconds between position checks for history (about 2,900 requests a day)
 STATS_TTL = 600        # seconds board history stats are reused
-MAX_DOWNLOAD = 400 * 1024 * 1024  # CTA's schedule zip is about 50 MB; refuse anything absurd
+MAX_DOWNLOAD = 400 * 1024 * 1024  # CTA's schedule zip is about 100 MB; refuse anything absurd
 # A gap longer than this between trains means no service (e.g. no midday
 # Purple Express), not a very long wait, in the timetable's periods.
 NO_SERVICE_GAP = 60
