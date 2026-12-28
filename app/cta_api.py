@@ -1,27 +1,22 @@
-"""/api/cta/...: the CTA side of the app.
-
-Separate from the Metra endpoints and data: CTA home/work are saved in
-/config/cta-settings.json, and station ids here are CTA's (e.g. 40380 for
-Clark/Lake), never Metra's.
-"""
+"""/api/cta/...: the CTA side of the app. Station ids here are CTA's (e.g. 40380
+for Clark/Lake), never Metra's."""
 
 from __future__ import annotations
 
-import logging
-from datetime import date, datetime
+from datetime import date
 from typing import Callable
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from .commute import SettingsChange, clean_changes, commute_leg
+from .commute import SettingsChange, clean_changes, commute_leg, save_changes
 from .config import Settings
-from .cta import TZ, CtaTracker, TrainTrackerError, local_hour
+from .cta import CtaTracker
 from .cta_history import EXPORT_COLUMNS
-from .metra_api import export_headers, export_window
+from .cta_live import TrainTrackerError
+from .cta_schedule import TZ
+from .metra_api import export_headers, export_window, iso_time
 from .user_settings import UserSettings
 from .util import StaticJson, csv_response, json_response as _json
-
-log = logging.getLogger(__name__)
 
 
 def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
@@ -29,9 +24,12 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
     r = APIRouter(prefix=prefix, tags=["CTA"])
     static: dict[str, tuple[str, StaticJson]] = {}
 
-    def need_schedule():
+    def need_cta():
         if not cta.enabled:
             raise HTTPException(404, "CTA is turned off (CTA_ENABLED=false)")
+
+    def need_schedule():
+        need_cta()
         if cta.schedule is None:
             raise HTTPException(503, "CTA schedule not loaded yet")
 
@@ -39,12 +37,12 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
         if station_id is not None and station_id not in cta.schedule.stations:
             raise HTTPException(404, f"Unknown CTA station {station_id!r}. See /api/cta/stations for ids.")
 
-    def once(name: str, build: Callable[[], object], headers: dict | None = None) -> StaticJson:
+    def once(name: str, build: Callable[[], object]) -> StaticJson:
         """An answer that only changes with the schedule, built once per schedule version."""
         version = cta.schedule.version
         hit = static.get(name)
-        if hit is None or hit[0] != version or hit[1] is None:
-            hit = static[name] = (version, StaticJson(build(), headers))
+        if hit is None or hit[0] != version:
+            hit = static[name] = (version, StaticJson(build()))
         return hit[1]
 
     def profile(cfg: dict | None = None) -> dict:
@@ -145,8 +143,7 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
     @r.get("/alerts")
     async def alerts():
         """CTA alerts for L lines and stations (bus-only alerts left out)."""
-        if not cta.enabled:
-            raise HTTPException(404, "CTA is turned off (CTA_ENABLED=false)")
+        need_cta()
         return _json(await cta.alerts())
 
     def need_history():
@@ -164,7 +161,7 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
         station_or_404(station)
         days = min(days, cta.history.retention_days)  # nothing older is kept
         return _json({"station": cta.station(station), "days": days,
-                      "groups": cta.history.station_stats(station, days, local_hour)})
+                      "groups": cta.history.station_stats(station, days)})
 
     @r.get("/history/delays")
     def history_delays(days: int = Query(7, ge=1, le=3650), route: str | None = Query(None, max_length=10)):
@@ -195,7 +192,7 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
 
         def readable():
             for row in rows:
-                row["t"] = datetime.fromtimestamp(row["t"], TZ).isoformat(timespec="seconds")
+                row["t"] = iso_time(row["t"], TZ)
                 yield row
 
         name = f"cta-history-{station + '-' if station else ''}{days}d.csv"
@@ -211,16 +208,7 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
         need_schedule()
         changes = clean_changes(body, lambda sid: sid in cta.schedule.stations, what="CTA station")
 
-        def check(saved: dict) -> None:
-            if saved.get("home_station") and saved.get("home_station") == saved.get("work_station"):
-                name = cta.schedule.stations[saved["home_station"]]["name"]
-                raise HTTPException(400, f"Home and work can't both be {name}. Pick a different station for one of them.")
-
-        try:
-            store.update(changes, check)
-        except OSError as exc:
-            log.warning("Could not save CTA settings: %s", exc)
-            raise HTTPException(500, f"Could not save CTA settings ({exc.__class__.__name__}). Check that /config is writable.")
+        save_changes(store, changes, lambda saved: saved, lambda sid: cta.station(sid)["name"], "CTA settings")
         return _json(profile())
 
     @r.get("/now")
