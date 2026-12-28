@@ -1,47 +1,35 @@
-"""CTA 'L' trains: the tracker behind /api/cta.
+"""CTA 'L' trains: the tracker behind /api/cta (start/stop, schedule updates, and
+the queries). Nothing here reads or writes the Metra tracker's state.
 
-Kept apart from Metra's data on purpose: the schedule is cached in its own
-folder (/config/cta), CTA home/work live in their own settings file, and
-nothing here reads or writes the Metra tracker's state.
-
-The pieces, one file each:
-  cta_schedule   line tables, reading CTA's schedule zip, the cached copy
-  cta_live       the Train Tracker client (caching, timeouts, daily budget)
-  cta_recorder   turning train positions into history rows
-  cta_history    the history database
-  cta (this)     start/stop, schedule updates, and the queries
-
-Train Tracker is only called when someone is looking (arrivals for a station,
-all train positions for the map, one train's remaining stops) plus one
-positions check every 30 s for history. With no key, or when Train Tracker
-fails, boards fall back to the published schedule.
+Train Tracker is only called when someone is looking, plus one positions check
+every 30 s for history. With no key, or when it fails, boards fall back to the
+published schedule.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from bisect import bisect_left
-from typing import Any
-from collections import defaultdict
-from datetime import datetime, timedelta
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx2 as httpx
 
 from .cta_history import MAX_GAP, CtaHistory
-from .cta_live import (  # noqa: F401  (re-exported: the API and tests import these from here)
-    DAILY_BUDGET, TrainTracker, TrainTrackerError, as_list, iter_positions,
-)
+from .cta_live import DAILY_BUDGET, TrainTracker, TrainTrackerError, as_list, iter_positions
 from .cta_recorder import Recorder
-from .cta_schedule import (  # noqa: F401
+from .cta_schedule import (
     CREDIT, DIRECTIONAL, LINE_ORDER, SHORT_NAMES, TZ, CtaCache, CtaSchedule, _platform, group_key, local_hour,
-    parse_cta_time, parse_cta_zip, route_id, service_date,
+    midnight, parse_cta_time, parse_cta_zip, route_id, service_date,
 )
 from .history import day_type
-from .util import USER_AGENT, SingleFlight, safe_url
+from .static_gtfs import dist_m
+from .tracker_helpers import LOOP
+from .util import USER_AGENT, SingleFlight, safe_url, save_download
 
 log = logging.getLogger(__name__)
 
@@ -52,18 +40,12 @@ MAX_DOWNLOAD = 400 * 1024 * 1024  # CTA's schedule zip is about 50 MB; refuse an
 # Purple Express), not a very long wait, in the timetable's periods.
 NO_SERVICE_GAP = 60
 
-# Downtown: the Loop. Stations within DOWNTOWN_M of this point are "downtown",
-# where "toward/away from downtown" means nothing, so their timetable is one list.
-LOOP = (41.8819, -87.6278)
+# Stations this close to the Loop are "downtown", where "toward/away from downtown"
+# means nothing, so their timetable is one list.
 DOWNTOWN_M = 800
 # How long after its last live train a scheduled one is still shown in the
 # timetable (live times replace the schedule for the next few trains).
 LIVE_OVERLAP = 60
-
-
-def _dist_m(a: tuple[float, float], b: tuple[float, float]) -> float:
-    x = math.radians(b[1] - a[1]) * math.cos(math.radians((a[0] + b[0]) / 2))
-    return 6371000.0 * math.hypot(x, math.radians(b[0] - a[0]))
 
 
 # Timetable periods (minutes after midnight of the service day).
@@ -83,6 +65,33 @@ def _int(value) -> int:
         return 0
 
 
+def _position(t: dict) -> dict | None:
+    """Where Train Tracker says a train is, or None."""
+    try:
+        return {"lat": float(t["lat"]), "lon": float(t["lon"]),
+                "bearing": int(t["heading"]) if str(t.get("heading", "")).isdigit() else None}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _service_day(now: float) -> tuple[date, float]:
+    """The service day running now and its midnight. Until 3 AM it's still yesterday's."""
+    today = datetime.fromtimestamp(now, TZ).date()
+    if now - midnight(today) < 3 * 3600:
+        today -= timedelta(days=1)
+    return today, midnight(today)
+
+
+def _timetable_row(group: dict, destination: str | None, t: float, travel: int | None, end: int | None,
+                   scheduled: float | None = None, run: str | None = None, live: bool = False,
+                   delayed: bool = False, due: bool = False) -> dict:
+    """A train in the timetable. `travel` and `end`: minutes to the station asked for
+    and to the end of the line."""
+    return {**group, "destination": destination, "time": t, "scheduled": scheduled, "run": run, "live": live,
+            "delayed": delayed, "due": due, "arrival": None if travel is None else t + travel * 60,
+            "final_arrival": None if end is None else t + end * 60}
+
+
 class CtaTracker:
     def __init__(self, config_dir: Path, api_key: str | None, static_url: str,
                  check_hours: int = 24, enabled: bool = True, history_days: int = 0):
@@ -90,14 +99,11 @@ class CtaTracker:
         self.check_hours = check_hours
         self.enabled = enabled
         self.cache = CtaCache(config_dir)
-        self.schedule: CtaSchedule | None = None
+        self.schedule = None
         self.static_error: str | None = None
         self._client: httpx.AsyncClient | None = None
         self._tasks: list[asyncio.Task] = []
         self._meta: dict | None = None
-        self._ends: dict[str, dict] = {}
-        self._dirs: dict[str, dict] = {}
-        self._timetables: dict[str, dict] = {}
         self.live = TrainTracker(api_key, lambda: self._client, self.cache.dir / "budget.json")
         # History (its own database), filled by the recorder.
         self.history = CtaHistory(config_dir / "cta-history.db", history_days)
@@ -106,21 +112,20 @@ class CtaTracker:
         self.recorded_at: float | None = None
 
     @property
-    def live_enabled(self) -> bool:
-        return self.live.enabled
+    def schedule(self) -> CtaSchedule | None:
+        return self._schedule
+
+    @schedule.setter
+    def schedule(self, data: CtaSchedule | None) -> None:
+        """Swap the schedule, and drop everything worked out from the old one."""
+        self._schedule = data
+        self._ends: dict[tuple[str, str], dict[str, int]] = {}
+        self._dirs: dict[str, list[dict]] = {}
+        self._timetables: dict[tuple, dict] = {}
 
     @property
     def loaded(self) -> bool:
         return self.schedule is not None
-
-    # Kept for callers and tests that reach in.
-    @property
-    def _cache(self) -> SingleFlight:
-        return self.live.cache
-
-    @property
-    def requests_today(self) -> int:
-        return self.live.requests_today
 
     # ---- lifecycle -------------------------------------------------------------------
     async def start(self, client: httpx.AsyncClient | None = None) -> None:
@@ -132,10 +137,10 @@ class CtaTracker:
         self.schedule = await asyncio.to_thread(self.cache.load)
         self._meta = await asyncio.to_thread(self.cache.meta)
         await asyncio.to_thread(self.live.load_budget)
-        if not self.live_enabled:
+        if not self.live.enabled:
             log.warning("CTA_TRAIN_TRACKER_KEY not set: CTA boards use the schedule only")
         self._tasks.append(asyncio.create_task(self._static_loop(), name="cta-static"))
-        if self.live_enabled and self.history.enabled:
+        if self.live.enabled and self.history.enabled:
             try:
                 await asyncio.to_thread(self.history.open)
                 self.recorder.restore(await asyncio.to_thread(self.history.last_arrivals, time.time() - MAX_GAP))
@@ -161,8 +166,6 @@ class CtaTracker:
                 if time.time() - last_prune > 6 * 3600:
                     last_prune = time.time()
                     await asyncio.to_thread(self.history.prune)
-            except asyncio.CancelledError:
-                raise
             except TrainTrackerError as exc:
                 log.debug("CTA history: positions unavailable (%s)", exc)
             except Exception:
@@ -173,14 +176,11 @@ class CtaTracker:
         """Check positions once and store departures and delays. Returns (departures, delays)."""
         body = await self.live.positions(recorder=True)
         now = time.time() if now is None else now
-        arrivals, delays = self.observe(body, now)
+        arrivals, delays = self.recorder.observe(body, now)
         await asyncio.to_thread(self.history.record_arrivals, arrivals)
         await asyncio.to_thread(self.history.record_delays, delays)
         self.recorded_at = now
         return len(arrivals), len(delays)
-
-    def observe(self, body: dict, now: float) -> tuple[list[tuple], list[tuple]]:
-        return self.recorder.observe(body, now)
 
     # ---- schedule updates ------------------------------------------------------------
     async def _static_loop(self) -> None:
@@ -188,8 +188,6 @@ class CtaTracker:
         while True:
             try:
                 await self.refresh_static()
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 log.exception("CTA schedule refresh failed")
                 self.static_error = str(exc) or exc.__class__.__name__
@@ -201,9 +199,7 @@ class CtaTracker:
 
     async def refresh_static(self, force: bool = False) -> bool:
         """Download CTA's schedule if it changed (asks with ETag/Last-Modified, so an
-        unchanged file costs one small request). Returns True if a new one is in use.
-
-        The zip goes straight to disk as it arrives, never whole into memory."""
+        unchanged file costs one small request). Returns True if a new one is in use."""
         assert self._client
         meta = await asyncio.to_thread(self.cache.meta)
         headers = {}
@@ -223,13 +219,7 @@ class CtaTracker:
                     return False
                 r.raise_for_status()
                 etag, modified = r.headers.get("etag"), r.headers.get("last-modified")
-                size = 0
-                with tmp.open("wb") as fh:
-                    async for chunk in r.aiter_bytes(1 << 16):
-                        size += len(chunk)
-                        if size > MAX_DOWNLOAD:
-                            raise ValueError(f"the download is larger than {MAX_DOWNLOAD >> 20} MB")
-                        fh.write(chunk)
+                await save_download(r, tmp, MAX_DOWNLOAD, "download")
             version = modified or etag or f"downloaded {datetime.now(TZ):%Y-%m-%d}"
             try:
                 data = await asyncio.to_thread(parse_cta_zip, tmp, version)
@@ -291,29 +281,17 @@ class CtaTracker:
         return {"route_id": rid, "route_short": SHORT_NAMES.get(rid, rid), "route_name": line.get("name", rid),
                 "color": line.get("color", "#565a5c"), "text_color": line.get("text_color", "#ffffff")}
 
-    def _service_days(self, now: float):
-        """(service-day midnight, active services) for yesterday and today: trips
-        after midnight belong to the previous service day."""
-        sch = self._need_schedule()
-        today = datetime.fromtimestamp(now, TZ).date()
-        for d in (today - timedelta(days=1), today):
-            midnight = datetime(d.year, d.month, d.day, tzinfo=TZ).timestamp()
-            yield d, midnight, sch.active_services(d)
-
     def _scheduled(self, station: str, now: float, until: float) -> dict[str, list[tuple[float, str]]]:
         """Scheduled departures per group between now and until."""
+        sch = self._need_schedule()
         out: dict[str, list] = defaultdict(list)
-        groups = self._need_schedule().deps.get(station, {})
-        for _, midnight, services in self._service_days(now):
-            for gk, by_service in groups.items():
+        today = datetime.fromtimestamp(now, TZ).date()
+        for d in (today - timedelta(days=1), today):  # trips after midnight are on yesterday's service day
+            base, services = midnight(d), sch.active_services(d)
+            for gk, by_service in sch.deps.get(station, {}).items():
                 for sid in services & by_service.keys():
-                    for secs, headsign in by_service[sid]:
-                        t = midnight + secs
-                        if now - 60 <= t <= until:
-                            out[gk].append((t, headsign))
-        for v in out.values():
-            v.sort()
-        return out
+                    out[gk] += [(base + secs, sign) for secs, sign in by_service[sid] if now <= base + secs <= until]
+        return {gk: sorted(v) for gk, v in out.items()}
 
     def _reaches(self, station: str, gk: str, to: str | None) -> int | None | bool:
         """Typical minutes from station to `to` on this group's trains; False if they don't go there."""
@@ -324,12 +302,9 @@ class CtaTracker:
 
     async def arrivals(self, station: str, to: str | None = None, per_group: int = 4,
                        now: float | None = None) -> dict:
-        """Next trains at a station, one group per line and direction.
-
-        Live from Train Tracker when there's a key; otherwise (or if CTA fails)
-        from the schedule. `to`: only trains that go on to that station, with
-        an estimated arrival there.
-        """
+        """Next trains at a station, one group per line and direction: live, or from the
+        schedule without a key or if CTA fails. `to`: only trains that go on to that
+        station, with an estimated arrival there."""
         now = time.time() if now is None else now
         info = self.station(station)
         if to is not None:
@@ -346,7 +321,7 @@ class CtaTracker:
                               "direction": self._direction(station, gk), "travel_minutes": mins, "trains": []}
             return groups[gk]
 
-        if self.live_enabled:
+        if self.live.enabled:
             try:
                 body = await self.live.arrivals(station)
                 source, as_of = "live", parse_cta_time(body.get("tmst"))
@@ -371,14 +346,9 @@ class CtaTracker:
                 groups.clear()
         if source == "schedule":
             for gk, deps in self._scheduled(station, now, now + 3 * 3600).items():
-                rid = gk.split(":", 1)[0]
-                g = group(gk, rid)
-                if g is None:
-                    continue
-                for t, headsign in deps:
-                    if t >= now:
-                        g["trains"].append({"run": None, "destination": headsign, "time": t, "live": False,
-                                            "scheduled": True, "due": False, "delayed": False, "fault": False})
+                if g := group(gk, gk.split(":", 1)[0]):
+                    g["trains"] = [{"run": None, "destination": headsign, "time": t, "live": False, "scheduled": True,
+                                    "due": False, "delayed": False, "fault": False} for t, headsign in deps]
 
         out = []
         history = await self._station_history(station, now)
@@ -387,15 +357,12 @@ class CtaTracker:
             del g["trains"][per_group:]
             if not g["trains"]:
                 continue
-            counts: dict[str, int] = defaultdict(int)
             for x in g["trains"]:
                 x["minutes"] = max(0, round((x["time"] - now) / 60))
                 if g["travel_minutes"] is not None:
                     x["arrives"] = x["time"] + g["travel_minutes"] * 60
-                if x["destination"]:
-                    counts[x["destination"]] += 1
             # A-Z, so the label doesn't flip as trains come and go.
-            g["destinations"] = sorted(counts)
+            g["destinations"] = sorted({x["destination"] for x in g["trains"] if x["destination"]})
             g["label"] = " · ".join(g["destinations"])
             g["history"] = history.get(g["key"])
             out.append(g)
@@ -407,10 +374,8 @@ class CtaTracker:
         }
 
     async def _station_history(self, station: str, now: float) -> dict[str, dict]:
-        """For each line/direction at a station: how regular it has been at this
-        time of day, and its delays in the last 7 days. One database query for
-        the station, reused for ten minutes. Groups without enough history yet
-        are left out."""
+        """For each line/direction at a station: how regular it has been at this time of
+        day, and its delays in the last 7 days. Groups without enough history are left out."""
         if not self.history.available:
             return {}
         hour, kind = local_hour(now), day_type(service_date(now))
@@ -430,7 +395,11 @@ class CtaTracker:
 
     def _loop_dist(self, station: str) -> float | None:
         info = self._need_schedule().stations.get(station)
-        return _dist_m((info["lat"], info["lon"]), LOOP) if info else None
+        return dist_m(info["lat"], info["lon"], *LOOP) if info else None
+
+    def _downtown(self, station: str) -> bool:
+        d = self._loop_dist(station)
+        return d is not None and d <= DOWNTOWN_M
 
     def _direction(self, station: str, gk: str) -> str | None:
         """'inbound' if this group's trains head toward the Loop from here (their next
@@ -458,85 +427,62 @@ class CtaTracker:
         """Minutes from this station to the end of the line, per destination sign
         (e.g. {"Kimball": 19}): the sign is matched to the station of that name the
         trains reach. Signs that aren't a station ("Loop") are left out."""
-        sch = self._need_schedule()
-        cache = self._ends.get(sch.version)
-        if cache is None:
-            self._ends = {sch.version: (cache := {})}
         key = (station, gk)
-        if key not in cache:
-            def norm(name: str) -> str:
-                return "".join(ch for ch in name.lower() if ch.isalnum())
-            out: dict[str, int] = {}
-            reach = sch.reach.get(key, {})
-            by_name = {norm(sch.stations[sid]["name"].split(" (")[0]): mins
-                       for sid, mins in reach.items() if sid in sch.stations}
-            for by_service in sch.deps.get(station, {}).get(gk, {}).values():
-                for _, sign in by_service:
-                    if sign in out:
-                        continue
-                    n = norm(sign)
-                    mins = by_name.get(n)
-                    if mins is None:
-                        # Signs can be short for the station: "Jefferson Park" (Transit
-                        # Center), "Skokie" (Dempster-Skokie). Take the farthest match:
-                        # the end of the line, not Oakton-Skokie on the way.
-                        near = [m for name, m in by_name.items() if n and (name.startswith(n) or name.endswith(n))]
-                        mins = max(near) if near else None
-                    if mins is None and n == "loop":
-                        # "Loop" isn't a station: when it gets to the first stop in the Loop.
-                        inside = [m for sid, m in reach.items() if (self._loop_dist(sid) or 1e9) <= DOWNTOWN_M]
-                        mins = min(inside) if inside else None
-                    if mins is not None:
-                        out[sign] = mins
-            cache[key] = out
-        return cache[key]
+        if key in self._ends:
+            return self._ends[key]
+        sch = self._need_schedule()
+
+        def norm(name: str) -> str:
+            return "".join(ch for ch in name.lower() if ch.isalnum())
+
+        out: dict[str, int] = {}
+        reach = sch.reach.get(key, {})
+        by_name = {norm(sch.stations[sid]["name"].split(" (")[0]): mins
+                   for sid, mins in reach.items() if sid in sch.stations}
+        for sign in {sign for deps in sch.deps.get(station, {}).get(gk, {}).values() for _, sign in deps}:
+            n = norm(sign)
+            mins = by_name.get(n)
+            if mins is None and n:
+                # Signs can be short for the station: "Jefferson Park" (Transit
+                # Center), "Skokie" (Dempster-Skokie). Take the farthest match:
+                # the end of the line, not Oakton-Skokie on the way.
+                mins = max((m for name, m in by_name.items() if name.startswith(n) or name.endswith(n)), default=None)
+            if mins is None and n == "loop":
+                # "Loop" isn't a station: when it gets to the first stop in the Loop.
+                mins = min((m for sid, m in reach.items() if self._downtown(sid)), default=None)
+            if mins is not None:
+                out[sign] = mins
+        self._ends[key] = out
+        return out
 
     def timetable(self, station: str, now: float | None = None, to: str | None = None) -> dict:
         """Today at a station: every train still to come (`departures`, from the
         schedule; see timetable_live for live times), and per line and direction
         how often trains come, with the first and last train (`groups`).
-
-        `to`: only trains that go on to that station, with their arrival there.
-        The day's schedule part is worked out once per station and service day;
-        each call only picks what's still to come."""
+        `to`: only trains that go on to that station, with their arrival there."""
         now = time.time() if now is None else now
         info = self.station(station)
         if to is not None:
             self.station(to)
-        today = datetime.fromtimestamp(now, TZ).date()
-        midnight = datetime(today.year, today.month, today.day, tzinfo=TZ).timestamp()
-        # Before 3 AM the previous service day is still running.
-        if now - midnight < 3 * 3600:
-            today -= timedelta(days=1)
-            midnight = datetime(today.year, today.month, today.day, tzinfo=TZ).timestamp()
-        day = self._timetable_day(station, to, today, midnight)
-        now_min = (now - midnight) / 60
-        times = day["times"]
-        rows = day["rows"][bisect_left(times, now - 60):]
-        out = []
-        for g in day["groups"]:
-            periods = [{**p, "now": p["start"] <= now_min < p["end"]} for p in g["periods"]]
-            for p in periods:
-                del p["start"], p["end"]
-            out.append({**g["info"], "trains_left": len(g["mins"]) - bisect_left(g["mins"], now_min),
-                        "periods": periods})
+        today, base = _service_day(now)
+        day = self._timetable_day(station, to, today, base)
+        now_min = (now - base) / 60
+        rows = day["rows"][bisect_left(day["times"], now - 60):]
+        out = [{**g["info"], "trains_left": len(g["mins"]) - bisect_left(g["mins"], now_min),
+                "periods": [{**p, "now": start <= now_min < end}
+                            for p, (_, _, start, end) in zip(g["periods"], PERIODS)]} for g in day["groups"]]
         return {"system": "cta", "station": info, "to": self.station(to) if to else None,
-                "service_date": today.isoformat(), "downtown": (self._loop_dist(station) or 0) <= DOWNTOWN_M,
+                "service_date": today.isoformat(), "downtown": self._downtown(station),
                 "groups": out, "departures": rows, "source": "schedule", "error": None, "as_of": None,
                 "server_time": now, "credit": CREDIT}
 
-    def _timetable_day(self, station: str, to: str | None, today, midnight: float) -> dict:
-        """The schedule side of timetable() for one service day: every departure
-        (sorted, with `times` alongside for picking the ones still to come) and
-        each group's summary. Cached per schedule version; treat as read-only."""
-        sch = self._need_schedule()
-        cache = self._timetables.get(sch.version)
-        if cache is None:
-            self._timetables = {sch.version: (cache := {})}
+    def _timetable_day(self, station: str, to: str | None, today: date, base: float) -> dict:
+        """The schedule side of timetable() for one service day: every departure (sorted,
+        with `times` alongside) and each group's summary. Cached; treat as read-only."""
         key = (station, to, today)
-        hit = cache.get(key)
-        if hit is not None:
-            return hit
+        if key in self._timetables:
+            return self._timetables[key]
+        sch = self._need_schedule()
         services = sch.active_services(today)
         groups: list[dict[str, Any]] = []
         rows: list[dict[str, Any]] = []
@@ -547,17 +493,10 @@ class CtaTracker:
             deps = sorted(d for sid in services & by_service.keys() for d in by_service[sid])
             if not deps:
                 continue
-            rid = gk.split(":", 1)[0]
-            direction = self._direction(station, gk)
-            line = self._line_info(rid)
+            group = {"key": gk, **self._line_info(gk.split(":", 1)[0]), "direction": self._direction(station, gk)}
             ends = self._end_minutes(station, gk)
-            for secs, headsign in deps:
-                t = midnight + secs
-                end = ends.get(headsign)
-                rows.append({"key": gk, **line, "direction": direction, "destination": headsign,
-                             "time": t, "scheduled": t, "run": None, "live": False, "delayed": False,
-                             "due": False, "arrival": t + travel * 60 if travel is not None else None,
-                             "final_arrival": t + end * 60 if end is not None else None})
+            rows += [_timetable_row(group, sign, base + secs, travel, ends.get(sign), scheduled=base + secs)
+                     for secs, sign in deps]
             if len(deps) < 2:
                 continue
             mins = [secs / 60 for secs, _ in deps]
@@ -565,27 +504,23 @@ class CtaTracker:
             periods = []
             for pkey, label, start, end in PERIODS:
                 g = [round(gap) for at, gap in gaps if start <= at < end and gap <= NO_SERVICE_GAP]
-                periods.append({"key": pkey, "label": label, "min": min(g) if g else None,
-                                "max": max(g) if g else None, "start": start, "end": end})
+                periods.append({"key": pkey, "label": label, "min": min(g, default=None), "max": max(g, default=None)})
             # Most frequent destination first; short trips that run a few times
             # a day (under 10% of trains) are left out of the label.
-            counts: dict[str, int] = defaultdict(int)
-            for _, h in deps:
-                counts[h] += 1
+            counts = Counter(sign for _, sign in deps)
             headsigns = [h for h in sorted(counts, key=lambda h: (-counts[h], h)) if counts[h] * 10 >= len(deps)]
             all_night = mins[0] < 60 and mins[-1] >= 24 * 60 and max(gap for _, gap in gaps) <= 60
             groups.append({"mins": mins, "periods": periods, "info": {
-                "key": gk, **line, "label": " · ".join(headsigns), "direction": direction,
-                "travel_minutes": travel,
-                "first": midnight + deps[0][0], "last": midnight + deps[-1][0],
+                **group, "label": " · ".join(headsigns), "travel_minutes": travel,
+                "first": base + deps[0][0], "last": base + deps[-1][0],
                 "all_night": all_night, "count": len(deps),
             }})
         order = {r: i for i, r in enumerate(LINE_ORDER)}
         groups.sort(key=lambda g: (order.get(g["info"]["route_id"], 99), g["info"]["label"]))
         rows.sort(key=lambda r: r["time"])
-        if len(cache) > 512:
-            cache.clear()
-        hit = cache[key] = {"groups": groups, "rows": rows, "times": [r["time"] for r in rows]}
+        if len(self._timetables) > 512:
+            self._timetables.clear()
+        hit = self._timetables[key] = {"groups": groups, "rows": rows, "times": [r["time"] for r in rows]}
         return hit
 
     async def timetable_live(self, station: str, now: float | None = None, to: str | None = None) -> dict:
@@ -594,30 +529,21 @@ class CtaTracker:
         arrivals as the board, so it costs no extra requests."""
         now = time.time() if now is None else now
         d = self.timetable(station, now, to)
-        if not self.live_enabled:
+        if not self.live.enabled:
             return d
-        try:
-            board = await self.arrivals(station, to=to, per_group=10, now=now)
-        except TrainTrackerError:
-            return d
+        board = await self.arrivals(station, to=to, per_group=10, now=now)
         if board["source"] != "live":
             d["error"] = board["error"]
             return d
-        directions = {g["key"]: g["direction"] for g in d["groups"]}
-        ends = {g["key"]: self._end_minutes(station, g["key"]) for g in board["groups"]}
         live_rows: list[dict] = []
         last_live: dict[str, float] = {}
         for g in board["groups"]:
-            for t in g["trains"]:
-                live_rows.append({"key": g["key"], "route_id": g["route_id"], "route_short": g["route_short"],
-                                  "route_name": g["route_name"], "color": g["color"], "text_color": g["text_color"],
-                                  "direction": directions.get(g["key"], self._direction(station, g["key"])),
-                                  "destination": t["destination"], "time": t["time"], "scheduled": None,
-                                  "run": t["run"], "live": t["live"], "delayed": t["delayed"], "due": t["due"],
-                                  "arrival": t.get("arrives"),
-                                  "final_arrival": (t["time"] + ends[g["key"]][t["destination"]] * 60
-                                                    if t["destination"] in ends[g["key"]] else None)})
-                last_live[g["key"]] = max(last_live.get(g["key"], 0), t["time"])
+            group = {k: g[k] for k in ("key", "route_id", "route_short", "route_name", "color", "text_color", "direction")}
+            ends = self._end_minutes(station, g["key"])
+            live_rows += [_timetable_row(group, t["destination"], t["time"], g["travel_minutes"], ends.get(t["destination"]),
+                                         run=t["run"], live=t["live"], delayed=t["delayed"], due=t["due"])
+                          for t in g["trains"]]
+            last_live[g["key"]] = g["trains"][-1]["time"]
         # Live trains stand in for the scheduled ones up to the last live one.
         rows = [r for r in d["departures"] if r["time"] > last_live.get(r["key"], 0) + LIVE_OVERLAP] + live_rows
         rows.sort(key=lambda r: r["time"])
@@ -630,22 +556,18 @@ class CtaTracker:
         and a label. Lines that end downtown (Brown, Orange, Pink, Purple, Yellow) go
         "toward" or "away from downtown"; lines that run through it (Red, Blue,
         Green) are labelled by where they go ("To Howard", "To 95th/Dan Ryan")."""
-        sch = self._need_schedule()
-        cache = self._dirs.setdefault(sch.version, {})
-        if route in cache:
-            return cache[route]
+        if route in self._dirs:
+            return self._dirs[route]
         groups: list[dict[str, Any]] = []
-        for gk, seqs in sch.sequences.items():
+        for gk, seqs in self._need_schedule().sequences.items():
             if gk.split(":", 1)[0] != route or not seqs:
                 continue
             seq = max(seqs, key=len)
             start, end = self._loop_dist(seq[0]) or 0, self._loop_dist(seq[-1]) or 0
-            through = min(start, end) > DOWNTOWN_M and any((self._loop_dist(x) or 1e9) <= DOWNTOWN_M for x in seq)
-            groups.append({"key": gk, "start": start, "end": end, "through": through,
-                           "lasts": {q[-1] for q in seqs}})  # every branch's last stop
-        through = any(g["through"] for g in groups)
+            groups.append({"key": gk, "start": start, "end": end, "lasts": {q[-1] for q in seqs},  # each branch's last stop
+                           "through": min(start, end) > DOWNTOWN_M and any(map(self._downtown, seq))})
         out: list[dict] = []
-        if through:
+        if any(g["through"] for g in groups):
             # Each direction code (1, 5) is one way; label it by its usual last stop.
             for code in ("1", "5"):
                 gs = [g for g in groups if g["key"].endswith(":" + code)]
@@ -658,15 +580,13 @@ class CtaTracker:
             outbound = [g["key"] for g in groups if g["end"] >= g["start"]]
             out = [{"id": "inbound", "label": "Toward downtown", "groups": inbound},
                    {"id": "outbound", "label": "Away from downtown", "groups": outbound}]
-        cache[route] = out
+        self._dirs[route] = out
         return out
 
     def _origin_label(self, route: str, station: str) -> str:
         """Where a trip starts, as riders say it: a loop line's trains starting in
         the Loop start from "Loop", not from whichever Loop station it is."""
-        if route not in DIRECTIONAL and (self._loop_dist(station) or 1e9) <= DOWNTOWN_M:
-            return "Loop"
-        return self.station(station)["name"]
+        return "Loop" if route not in DIRECTIONAL and self._downtown(station) else self.station(station)["name"]
 
     async def line(self, route: str, direction: str | None = None, now: float | None = None) -> dict:
         """One line in one direction, like Metra's line timetable: the trains on the
@@ -679,11 +599,13 @@ class CtaTracker:
         dirs = self._line_directions(route)
         chosen = next((d for d in dirs if d["id"] == direction), dirs[0] if dirs else None)
         keys = set(chosen["groups"]) if chosen else set()
-        info = self._line_info(route)
+        way = chosen["id"] if chosen else None
+        # Fields the L has no answer for, or that are the same for every train here.
+        shared = {"delay": None, "cancelled": False, "tracking": False, "direction": way}
         running: list[dict[str, Any]] = []
         later: list[dict[str, Any]] = []
         source, error, as_of = "schedule", None, None
-        if self.live_enabled:
+        if self.live.enabled:
             try:
                 body = await self.live.positions()
                 source, as_of = "live", parse_cta_time(body.get("tmst"))
@@ -706,68 +628,56 @@ class CtaTracker:
                         "destination": t.get("destNm"), "dest_id": end,
                         "dest_time": arr + to_end * 60, "dest_time_scheduled": arr + to_end * 60,
                         "next_stop": t.get("nextStaNm"), "next_id": nxt,
-                        "live": True, "delayed": t.get("isDly") == "1", "delay": None,
-                        "cancelled": False, "tracking": False, "direction": chosen["id"] if chosen else None,
+                        "live": True, "delayed": t.get("isDly") == "1", **shared,
                     })
             except TrainTrackerError as exc:
                 error = self.live.error = str(exc)
         # Still to start today: scheduled departures from where each group's trips begin.
-        today = datetime.fromtimestamp(now, TZ).date()
-        if now - datetime(today.year, today.month, today.day, tzinfo=TZ).timestamp() < 3 * 3600:
-            today -= timedelta(days=1)  # before 3 AM: yesterday's service day
-        midnight = datetime(today.year, today.month, today.day, tzinfo=TZ).timestamp()
+        today, base = _service_day(now)
         services = sch.active_services(today)
         for gk in sorted(keys):
-            starts = {seq[0] for seq in sch.sequences.get(gk, [])}
-            for origin in starts:
+            for origin in {seq[0] for seq in sch.sequences.get(gk, [])}:
                 by_service = sch.deps.get(origin, {}).get(gk, {})
+                ends = self._end_minutes(origin, gk)
                 for sid in services & by_service.keys():
                     for secs, sign in by_service[sid]:
-                        t0 = midnight + secs
+                        t0 = base + secs
                         if t0 <= now + 60:
                             continue
-                        ends = self._end_minutes(origin, gk)
-                        mins = ends.get(sign)
+                        done = t0 + ends[sign] * 60 if sign in ends else None
                         later.append({
                             "trip_id": None, "train": None, "running": False, "key": gk,
                             "origin": self._origin_label(route, origin), "origin_id": origin, "origin_time": t0,
-                            "destination": sign, "dest_time": t0 + mins * 60 if mins is not None else None,
-                            "dest_time_scheduled": t0 + mins * 60 if mins is not None else None,
-                            "next_stop": None, "live": False, "delayed": False, "delay": None,
-                            "cancelled": False, "tracking": False, "direction": chosen["id"] if chosen else None,
+                            "destination": sign, "dest_time": done, "dest_time_scheduled": done,
+                            "next_stop": None, "live": False, "delayed": False, **shared,
                         })
         running.sort(key=lambda r: r["dest_time"])
         later.sort(key=lambda r: r["origin_time"])
-        return {"system": "cta", "route": route, **info,
-                "direction": chosen["id"] if chosen else None,
+        return {"system": "cta", "route": route, **self._line_info(route), "direction": way,
                 "directions": [{"id": d["id"], "label": d["label"]} for d in dirs],
                 "trains": running + later, "source": source, "error": error, "as_of": as_of,
                 "server_time": now, "credit": CREDIT}
 
     async def trains(self) -> dict:
         """Every L train's position (for the map)."""
-        if not self.live_enabled:
-            return {"system": "cta", "source": "none", "trains": [], "error": "no key", "credit": CREDIT}
-        try:
-            body = await self.live.positions()
-        except TrainTrackerError as exc:
-            self.live.error = str(exc)
-            return {"system": "cta", "source": "none", "trains": [], "error": str(exc), "credit": CREDIT}
+        body, error = None, "no key"
+        if self.live.enabled:
+            try:
+                body = await self.live.positions()
+            except TrainTrackerError as exc:
+                error = self.live.error = str(exc)
+        if body is None:
+            return {"system": "cta", "source": "none", "trains": [], "error": error, "credit": CREDIT}
         out = []
         for rid, t in iter_positions(body):
-            try:
-                lat, lon = float(t["lat"]), float(t["lon"])
-            except (KeyError, TypeError, ValueError):
+            where = _position(t)
+            if not where or not where["lat"] or not where["lon"]:
                 continue
-            if not lat or not lon:
-                continue
-            heading = t.get("heading")
             out.append({
                 **self._line_info(rid), "run": t.get("rn"), "destination": t.get("destNm"),
                 "next_station": t.get("nextStaNm"), "next_station_id": t.get("nextStaId"),
                 "next_arrival": parse_cta_time(t.get("arrT")), "due": t.get("isApp") == "1",
-                "delayed": t.get("isDly") == "1", "lat": lat, "lon": lon,
-                "bearing": int(str(heading)) if str(heading or "").isdigit() else None,
+                "delayed": t.get("isDly") == "1", **where,
             })
         return {"system": "cta", "source": "live", "as_of": parse_cta_time(body.get("tmst")),
                 "trains": out, "credit": CREDIT}
@@ -785,17 +695,11 @@ class CtaTracker:
                 raise KeyError(run)
             raise
         etas = as_list(body.get("eta"))
-        pos = body.get("position") or {}
         rid = route_id(etas[0].get("rt")) if etas else None
         gk = group_key(rid, etas[0].get("trDr"), etas[0].get("destNm")) if rid else None
         stops = [{"station_id": e.get("staId"), "name": e.get("staNm"), "time": parse_cta_time(e.get("arrT")),
                   "due": e.get("isApp") == "1", "delayed": e.get("isDly") == "1", "scheduled": e.get("isSch") == "1"}
                  for e in etas]
-        try:
-            where = {"lat": float(pos["lat"]), "lon": float(pos["lon"]),
-                     "bearing": int(pos["heading"]) if str(pos.get("heading", "")).isdigit() else None}
-        except (KeyError, TypeError, ValueError):
-            where = None
         now = time.time()
         passed = await self._passed_stops(run, gk, stops, now) if gk and stops else []
         delays_today = []
@@ -804,7 +708,7 @@ class CtaTracker:
         return {"system": "cta", "run": run, **(self._line_info(rid) if rid else {}), "key": gk,
                 "destination": etas[0].get("destNm") if etas else None,
                 "delayed": any(s["delayed"] for s in stops[:1]),
-                "position": where, "passed": passed, "stops": stops,
+                "position": _position(body.get("position") or {}), "passed": passed, "stops": stops,
                 "delays_today": [{"station_id": d["station"], "name": d["station_name"], "started": d["started"],
                                   "minutes": round((d["ended"] - d["started"]) / 60)} for d in delays_today],
                 "as_of": parse_cta_time(body.get("tmst")), "credit": CREDIT}
@@ -906,7 +810,7 @@ class CtaTracker:
     def status(self) -> dict:
         meta = self._meta if self._meta is not None else self.cache.meta()
         return {
-            "enabled": self.enabled, "live": self.live_enabled,
+            "enabled": self.enabled, "live": self.live.enabled,
             "schedule_loaded": self.schedule is not None,
             "schedule_version": self.schedule.version if self.schedule else None,
             "schedule_checked_at": meta.get("checked_at"), "schedule_error": self.static_error,

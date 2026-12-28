@@ -409,41 +409,41 @@ def recorder(tmp_path, schedule):
 
 def test_a_train_leaving_a_station_is_recorded_with_its_gap(recorder):
     t = recorder
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40100", _at(8, 0), False)), _at(7, 59))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40100", _at(8, 0), False)), _at(7, 59))
     assert a == []
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), False)), _at(8, 1))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), False)), _at(8, 1))
     assert len(a) == 1
     sd, station, gk, run, when, gap, sched_gap, delayed, tracked = a[0]
     assert (sd, station, gk, run, when) == ("2026-11-09", "40100", "G:5", "605", int(_at(8, 0)))
     assert gap is None and sched_gap == 240 and tracked == 1     # first train seen; scheduled every 4 min
     # The Cottage Grove train 4 minutes later is in the same group: gap 4 min, not a long wait.
-    t.observe(_pos(("g", "006", "5", "Cottage Grove", "40100", _at(8, 4), False)), _at(8, 3))
-    a, _ = t.observe(_pos(("g", "006", "5", "Cottage Grove", "40200", _at(8, 9), False)), _at(8, 5))
+    t.recorder.observe(_pos(("g", "006", "5", "Cottage Grove", "40100", _at(8, 4), False)), _at(8, 3))
+    a, _ = t.recorder.observe(_pos(("g", "006", "5", "Cottage Grove", "40200", _at(8, 9), False)), _at(8, 5))
     assert a[0][5] == 240 and not is_long_wait(a[0][5], a[0][6])
     # A train 26 minutes after that is a long wait.
-    t.observe(_pos(("g", "607", "5", "Ashland/63rd", "40100", _at(8, 30), False)), _at(8, 29))
-    a, _ = t.observe(_pos(("g", "607", "5", "Ashland/63rd", "40200", _at(8, 35), False)), _at(8, 31))
+    t.recorder.observe(_pos(("g", "607", "5", "Ashland/63rd", "40100", _at(8, 30), False)), _at(8, 29))
+    a, _ = t.recorder.observe(_pos(("g", "607", "5", "Ashland/63rd", "40200", _at(8, 35), False)), _at(8, 31))
     assert a[0][5] == 26 * 60 and is_long_wait(a[0][5], a[0][6])
 
 
 def test_stations_passed_between_two_checks_are_filled_in(recorder):
     t = recorder
-    t.observe(_pos(("brn", "404", "1", "Kimball", "40100", _at(8, 0), False)), _at(7, 59, 30))
-    a, _ = t.observe(_pos(("brn", "404", "1", "Kimball", "40500", _at(8, 15), False)), _at(8, 0, 30))
+    t.recorder.observe(_pos(("brn", "404", "1", "Kimball", "40100", _at(8, 0), False)), _at(7, 59, 30))
+    a, _ = t.recorder.observe(_pos(("brn", "404", "1", "Kimball", "40500", _at(8, 15), False)), _at(8, 0, 30))
     assert [(r[1], r[8]) for r in a] == [("40100", 1), ("40700", 0)]   # Merchandise Mart skipped over
     assert a[0][4] < a[1][4] <= _at(8, 0, 30)
 
 
 def test_delays_are_one_entry_that_grows(recorder):
     t = recorder
-    _, d1 = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), True)), _at(8, 2))
-    _, d2 = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 9), True)), _at(8, 6))
+    _, d1 = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), True)), _at(8, 2))
+    _, d2 = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 9), True)), _at(8, 6))
     t.history.record_delays(d1)
     t.history.record_delays(d2)
     rows = t.history.delays(3650)
     assert len(rows) == 1 and rows[0]["ended"] - rows[0]["started"] == 240 and rows[0]["gkey"] == "G:5"
     # The departure after a delay is marked delayed.
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40300", _at(8, 20), False)), _at(8, 10))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40300", _at(8, 20), False)), _at(8, 10))
     assert a[0][1] == "40200" and a[0][7] == 1
 
 
@@ -454,7 +454,7 @@ def test_record_once_stores_rows(recorder):
     t._client = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda r: httpx.Response(200, json={"ctatt": {"errCd": "0", **bodies.pop(0)}})))
     run(t.record_once(now=_at(7, 59)))
-    t._cache.clear()
+    t.live.cache.clear()
     assert run(t.record_once(now=_at(8, 1))) == (1, 0)
     assert t.history.run_today("2026-11-09", "605")[0]["station"] == "40100"
 
