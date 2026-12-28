@@ -1,10 +1,6 @@
-"""The transit systems the app serves.
-
-Each system (Metra, CTA, ...) is a tracker object plus a router with its API
-under /api/<id>/. The app only needs the few things below from a tracker, so
-adding a system means: write its tracker and router, and register it in
-app.main.create_app. Nothing else in the app has to know about it.
-"""
+"""The transit systems the app serves: each a tracker plus a router with its API
+under /api/<id>/. To add one, write its tracker and router and register it in
+app.main.create_app."""
 
 from __future__ import annotations
 

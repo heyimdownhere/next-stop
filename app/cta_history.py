@@ -1,13 +1,11 @@
 """CTA 'L' history, in its own SQLite file (/config/cta-history.db).
 
-CTA doesn't publish how late an L train is (no "5 min late"), and L trains
-aren't tied to timetable trips. So "on time" for the L means trains came as
-often as scheduled: every time a train leaves a station we store the actual
-gap since the previous train in the same group, next to the scheduled gap at
-that time. A gap more than twice the scheduled one, and at least
-LONG_WAIT_EXTRA longer, counts as a long wait (close to CTA's own "big gap"
-idea). Separately, each time Train Tracker flags a train as delayed (it has
-stopped moving) we log a delay with where it happened and for how long.
+CTA doesn't publish how late an L train is, and L trains aren't tied to timetable
+trips. So "on time" for the L means trains came as often as scheduled: each time a
+train leaves a station, the gap since the previous one in its group is stored next
+to the scheduled gap. A gap over twice the scheduled one, and at least
+LONG_WAIT_EXTRA longer, is a long wait (close to CTA's own "big gap" idea). Each
+time Train Tracker flags a train as delayed, that is stored too.
 """
 
 from __future__ import annotations
@@ -34,10 +32,9 @@ LONG_WAIT_EXTRA = 5 * 60   # seconds
 MIN_DAYS = 5               # don't show stats before this many days of data
 MAX_GAP = 2 * 3600         # a longer gap is a break in service or in our data, not a wait
 
-# About 47,000 departures are stored a day, so the layout is kept small: the
-# line/direction is a number (see `groups`), the service date isn't stored
-# (it follows from `t`), and the table is its own index (WITHOUT ROWID).
-# Roughly 50 bytes a row instead of 170.
+# About 47,000 departures are stored a day, so rows are kept small (some 50 bytes):
+# the line/direction is a number (see `groups`), the service date follows from `t`,
+# and the table is its own index (WITHOUT ROWID).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
     id   INTEGER PRIMARY KEY,
@@ -98,8 +95,7 @@ class CtaHistory(SqliteStore):
         # with three extra indexes. Copy the rows into the small layout.
         n = db.execute("SELECT COUNT(*) FROM arrivals").fetchone()[0]
         log.info("CTA history: moving %d rows to the smaller layout (once)", n)
-        db.execute("BEGIN")
-        try:
+        with self._transaction(db):
             db.execute("ALTER TABLE arrivals RENAME TO arrivals_v1")
             for index in ("idx_cta_arr_station", "idx_cta_arr_run", "idx_cta_arr_t"):
                 db.execute(f"DROP INDEX IF EXISTS {index}")
@@ -111,10 +107,6 @@ class CtaHistory(SqliteStore):
                        "SELECT v.station, g.id, v.t, v.run, v.gap, v.sched_gap, v.delayed, v.tracked "
                        "FROM arrivals_v1 v JOIN groups g ON g.gkey = v.gkey")
             db.execute("DROP TABLE arrivals_v1")
-            db.execute("COMMIT")
-        except Exception:
-            db.execute("ROLLBACK")
-            raise
         db.execute("VACUUM")  # give the freed space back to the disk
 
     def _group_id(self, gkey: str) -> int:
@@ -132,19 +124,16 @@ class CtaHistory(SqliteStore):
         The service date isn't stored: it follows from t."""
         if not self._db or not rows:
             return
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                self._db.executemany(
+        try:
+            with self._lock, self._transaction(self._db) as db:
+                db.executemany(
                     "INSERT OR IGNORE INTO arrivals (station, grp, t, run, gap, sched_gap, delayed, tracked) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     [(station, self._group_id(gkey), t, run, gap, sched_gap, delayed, tracked)
                      for (_, station, gkey, run, t, gap, sched_gap, delayed, tracked) in rows])
-                self._db.execute("COMMIT")
-            except Exception:
-                self._db.execute("ROLLBACK")
-                self._group_ids.clear()
-                raise
+        except Exception:
+            self._group_ids.clear()  # ids made in the rolled-back transaction are gone
+            raise
 
     def record_delays(self, rows: list[tuple]) -> None:
         """rows: (service_date, route, gkey, run, station, station_name, started, ended).
@@ -178,9 +167,9 @@ class CtaHistory(SqliteStore):
         """A station's departures since a time; with `ranges`, only those inside
         one of the (start, end) spans, so the database leaves the rest out."""
         where, params = "a.station = ? AND a.t >= ?", [station, int(since)]
-        if ranges is not None:
-            if not ranges:
-                return []
+        if ranges == []:
+            return []
+        if ranges:
             where += " AND (" + " OR ".join("(a.t >= ? AND a.t < ?)" for _ in ranges) + ")"
             params += [int(x) for span in ranges for x in span]
         rows = self._query(
@@ -190,51 +179,31 @@ class CtaHistory(SqliteStore):
         return rows
 
     def board_stats(self, station: str, hour: int, kind: str, days: int = 30,
-                    now: float | None = None, hour_fn=local_hour) -> dict[str, dict]:
+                    now: float | None = None) -> dict[str, dict]:
         """For every line/direction at a station: how regular it has been around
         this hour (±1 h) on the same kind of day, over the last `days` days.
-        One query for the whole station. Groups with under MIN_DAYS days of
-        data are left out."""
+        Groups with under MIN_DAYS days of data are left out."""
         now = time.time() if now is None else now
         groups: dict[str, list] = {}
         since = now - days * 86400
-        # Only the hours that can count are read: about 3 hours on each day of the
-        # right kind, instead of every departure of the last `days` days.
-        rows = self._station_rows(station, since, hour_spans(hour, kind, since, now))
-        for r in rows:
-            if day_type(r["service_date"]) == kind and abs(hour_fn(r["t"]) - hour) <= 1:
+        # Only the hours that can count are read, not every departure of `days` days.
+        for r in self._station_rows(station, since, hour_spans(hour, kind, since, now)):
+            if day_type(r["service_date"]) == kind and abs(local_hour(r["t"]) - hour) <= 1:
                 groups.setdefault(r["gkey"], []).append(r)
-        out = {}
-        for gkey, rows in groups.items():
-            s = summarize(rows)
-            if s:
-                out[gkey] = s
-        return out
+        return {gkey: s for gkey, rows in groups.items() if (s := summarize(rows))}
 
-    def group_stats(self, station: str, gkey: str, hour: int, kind: str, days: int = 30,
-                    now: float | None = None, hour_fn=local_hour) -> dict | None:
-        """board_stats for one line/direction. None until MIN_DAYS days of data."""
-        return self.board_stats(station, hour, kind, days, now, hour_fn).get(gkey)
-
-    def station_stats(self, station: str, days: int, hour_fn=local_hour) -> list[dict]:
+    def station_stats(self, station: str, days: int) -> list[dict]:
         """Per group, day type and hour: regularity at a station. Cached for
         STATION_STATS_TTL: it reads every departure of `days` days."""
-        key = (station, days, hour_fn)
-        cached = self._station_cache.get(key)
-        if cached is None:
-            cached = self._station_cache.put(key, self._station_stats(station, days, hour_fn))
-        return cached
-
-    def _station_stats(self, station: str, days: int, hour_fn) -> list[dict]:
+        cached = self._station_cache.get((station, days))
+        if cached is not None:
+            return cached
         groups: dict[tuple, list] = {}
         for r in self._station_rows(station, time.time() - days * 86400):
-            groups.setdefault((r["gkey"], day_type(r["service_date"]), hour_fn(r["t"])), []).append(r)
-        out = []
-        for (gkey, kind, hour), rs in sorted(groups.items()):
-            s = summarize(rs, min_days=1)
-            if s:
-                out.append({"key": gkey, "day_type": kind, "hour": hour, **s})
-        return out
+            groups.setdefault((r["gkey"], day_type(r["service_date"]), local_hour(r["t"])), []).append(r)
+        return self._station_cache.put((station, days), [
+            {"key": gkey, "day_type": kind, "hour": hour, **s}
+            for (gkey, kind, hour), rows in sorted(groups.items()) if (s := summarize(rows, min_days=1))])
 
     def delay_counts(self, since: float) -> dict[str, int]:
         """Delays per group since a time."""
@@ -264,15 +233,12 @@ class CtaHistory(SqliteStore):
 
     def run_today(self, day: str, run: str, since: float | None = None) -> list[dict]:
         """Where one train has been on a service day (stations it left, in order).
-        `since`: only from then on (one trip lasts at most a couple of hours, and
-        the time index then reads a few hours of rows instead of the whole day)."""
+        `since`: only from then on, so a few hours of rows are read, not the day."""
         start, end = service_day_span(day)
-        if since is not None:
-            start = max(start, since)
         return self._query(
             f"SELECT a.station, g.gkey, a.t, a.tracked FROM {ARRIVALS} "
             "WHERE a.t >= ? AND a.t < ? AND a.run = ? ORDER BY a.t",
-            (int(start), int(end), run))
+            (int(max(start, since or 0)), int(end), run))
 
     def export_arrivals(self, since: float, until: float, limit: int,
                         station: str | None = None) -> tuple[dict, Iterator[dict]]:
@@ -303,20 +269,19 @@ def hour_spans(hour: int, kind: str, since: float, now: float) -> list[tuple[flo
     first = date.fromisoformat(service_date(since))
     last = date.fromisoformat(service_date(now))
     raw = []
-    d = first
-    while d <= last:
-        if day_type(d.isoformat()) == kind:
-            for h in hours:
-                # Before 3 AM the clock is on the next calendar day, same service day;
-                # around a clock change the hours near 3 AM can land either way,
-                # so hours up to 3 AM are covered on both calendar days.
-                cals = [d] if h * 3600 > SERVICE_DAY_START else [d, d + timedelta(days=1)]
-                for cal in cals:
-                    start = datetime(cal.year, cal.month, cal.day, h, tzinfo=TZ).timestamp()
-                    # fold=1: the later of a repeated hour, plus that hour.
-                    end = datetime(cal.year, cal.month, cal.day, h, fold=1, tzinfo=TZ).timestamp() + 3600
-                    raw.append((max(start, since), min(end, now + 3600)))
-        d += timedelta(days=1)
+    for d in (first + timedelta(days=i) for i in range((last - first).days + 1)):
+        if day_type(d.isoformat()) != kind:
+            continue
+        for h in hours:
+            # Before 3 AM the clock is on the next calendar day, same service day;
+            # around a clock change the hours near 3 AM can land either way,
+            # so hours up to 3 AM are covered on both calendar days.
+            cals = [d] if h * 3600 > SERVICE_DAY_START else [d, d + timedelta(days=1)]
+            for cal in cals:
+                start = datetime(cal.year, cal.month, cal.day, h, tzinfo=TZ).timestamp()
+                # fold=1: the later of a repeated hour, plus that hour.
+                end = datetime(cal.year, cal.month, cal.day, h, fold=1, tzinfo=TZ).timestamp() + 3600
+                raw.append((max(start, since), min(end, now + 3600)))
     spans: list[tuple[float, float]] = []
     for start, end in sorted(r for r in raw if r[0] < r[1]):
         if spans and start <= spans[-1][1]:

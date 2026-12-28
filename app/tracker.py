@@ -1,7 +1,4 @@
-"""Background polling of a GTFS + GTFS-Realtime agency (Metra) and the queries
-the web API serves.
-
-The class is built in layers, one file each:
+"""Metra: background polling and the queries the web API serves, in layers:
   tracker_core      the schedule in use, feed polling, predictions
   tracker_stations  station names and lookups
   tracker_map       trains for the map

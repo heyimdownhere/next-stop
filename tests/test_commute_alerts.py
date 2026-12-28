@@ -18,7 +18,7 @@ PROFILE = {"home_station": "A", "work_station": "C", "home_dest": None, "work_da
 def _setup(tracker, tmp_path, **commute):  # noqa: F811
     a = StopAlerts(tracker, tmp_path, FakeNotifier())
     dev = a.device(PHONE, now=at(6, 0))
-    a.update_commute(dev, commute)
+    a.update_device(dev, **commute)
     return a, dev, CommuteAlerts(a, lambda: PROFILE)
 
 
@@ -60,7 +60,7 @@ def test_no_leave_now_on_days_off_or_when_off(tracker, tmp_path):  # noqa: F811
         run(c.check(at(7, 46)))
     finally:
         PROFILE["work_days"] = [0, 1, 2, 3, 4]
-    a.update_commute(dev, {"leave_morning": None})
+    a.update_device(dev, leave_morning=None)
     run(c.check(at(7, 46)))
     assert a.notifier.sent == []
 
@@ -88,7 +88,7 @@ def test_line_news_is_off_by_default_and_quiet_at_night(tracker, tmp_path):  # n
     a, dev, c = _setup(tracker, tmp_path)
     run(c.check(at(7, 50)))
     assert a.notifier.sent == []
-    a.update_commute(dev, {"line_news": True})
+    a.update_device(dev, line_news=True)
     run(c.check(at(23, 30)))
     assert a.notifier.sent == []
 

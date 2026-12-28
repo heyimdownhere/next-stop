@@ -1,13 +1,9 @@
-"""Self-hosted map background.
+"""Self-hosted map background: a Chicago-area extract of the Protomaps
+OpenStreetMap basemap, with its label fonts and icons, in CONFIG_DIR/map.
 
-The server downloads a Chicago-area extract of the Protomaps OpenStreetMap
-basemap once (plus the label fonts and icon sprites it needs) into
-CONFIG_DIR/map, and serves tiles and assets itself. Browsers never contact
-a map server for the default background.
-
-The extract is made with HTTP range requests against a remote PMTiles
-archive (by default the latest Protomaps daily planet build): only the
-directories and tiles that cover the bounding box are read.
+It's cut out of a remote PMTiles archive (by default the latest Protomaps daily
+planet build) with HTTP range requests: only the directories and tiles that
+cover the bounding box are read.
 """
 
 from __future__ import annotations
@@ -35,7 +31,6 @@ from .util import TTLCache, atomic_write
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MAX_ZOOM = 15
 BUILDS_JSON = "https://build-metadata.protomaps.dev/builds.json"
 BUILD_URL = "https://build.protomaps.com/{name}"
 ASSETS_BASE = "https://protomaps.github.io/basemaps-assets"
@@ -62,6 +57,7 @@ def valid_asset(path: str) -> bool:
         return True
     start, end = int(m.group(1)), int(m.group(2))
     return start % 256 == 0 and end == start + 255 and end <= 65535
+
 
 PREFETCH_ASSETS = [
     *(f"fonts/Noto Sans {w}/{r}.pbf" for w in ("Regular", "Medium", "Italic")
@@ -96,8 +92,7 @@ def tiles_in_bbox(bbox: tuple[float, float, float, float], z: int):
 
 
 def wanted_tile_ids(bbox, min_zoom: int, max_zoom: int) -> list[int]:
-    ids = [zxy_to_tileid(z, x, y) for z in range(min_zoom, max_zoom + 1) for x, y in tiles_in_bbox(bbox, z)]
-    return sorted(set(ids))
+    return sorted({zxy_to_tileid(z, x, y) for z in range(min_zoom, max_zoom + 1) for x, y in tiles_in_bbox(bbox, z)})
 
 
 def extract(get_bytes, out_path: Path, bbox, max_zoom: int, progress=None) -> dict:
@@ -233,7 +228,7 @@ def find_latest_build(client: httpx.Client, today: date | None = None) -> str:
     except Exception as exc:
         log.info("Map: build list unavailable (%s); probing recent dates", exc)
     today = today or date.today()
-    for back in range(0, 21):
+    for back in range(21):
         name = (today - timedelta(days=back)).strftime("%Y%m%d") + ".pmtiles"
         url = BUILD_URL.format(name=name)
         try:
@@ -246,14 +241,9 @@ def find_latest_build(client: httpx.Client, today: date | None = None) -> str:
 
 
 class _Archive:
-    """An open map file: its bytes (memory-mapped), header, and the index
-    pages already decoded.
-
-    Decoding an index page is pure Python and takes several milliseconds, and
-    every tile lookup needs two of them. Keeping the decoded pages turns a
-    15-30 ms lookup into a few microseconds. The Chicago extract has a few
-    dozen pages (a few MB decoded).
-    """
+    """An open map file (memory-mapped), its header, and the index pages already
+    decoded: every tile needs two, and decoding one takes several milliseconds of
+    pure Python. The Chicago extract has a few dozen (a few MB decoded)."""
 
     MAX_PAGES = 256
 
@@ -292,7 +282,7 @@ class _Archive:
 
 class BaseMap:
     def __init__(self, config_dir: Path, enabled: bool = True, source: str | None = None,
-                 bbox=DEFAULT_BBOX, max_zoom: int = DEFAULT_MAX_ZOOM, refresh_days: int = 30):
+                 bbox=DEFAULT_BBOX, max_zoom: int = 15, refresh_days: int = 30):
         self.dir = config_dir / "map"
         self.path = self.dir / "chicago.pmtiles"
         self.state_path = self.dir / "map.json"
@@ -391,11 +381,7 @@ class BaseMap:
     # ---- serving -----------------------------------------------------------------
     def _open(self) -> _Archive | None:
         """The map file, opened once and reopened when a new download replaces it.
-
-        A request that is reading the old file while that happens keeps its own
-        reference and finishes normally; the old file is closed when the last
-        such request is done.
-        """
+        A request still reading the old file keeps its own reference and finishes."""
         archive = self._archive
         now = time.monotonic()
         if archive is not None and now - self._checked_at < STAT_EVERY:
@@ -405,12 +391,10 @@ class BaseMap:
         except OSError:
             return None
         self._checked_at = now
-        if archive is None or archive.stamp != stamp:
-            with self._archive_lock:
-                archive = self._archive
-                if archive is None or archive.stamp != stamp:
-                    archive = self._archive = _Archive(self.path, stamp)
-        return archive
+        with self._archive_lock:
+            if self._archive is None or self._archive.stamp != stamp:
+                self._archive = _Archive(self.path, stamp)
+            return self._archive
 
     def tile(self, z: int, x: int, y: int) -> tuple[bytes | None, str | None]:
         """(tile bytes, content-encoding) or (None, None) if not in the extract."""

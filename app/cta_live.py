@@ -1,10 +1,9 @@
 """CTA Train Tracker client: the only code that calls CTA's live API.
 
-Every answer is reused for at least 30 s, only one request per question runs
-at a time, a failure is remembered for 30 s (so a slow or broken CTA server
-doesn't hold every board up), and a daily request budget keeps the key well
-under CTA's limit of 100,000 requests a day. Part of that budget is kept back
-for the history recorder, so heavy use of the app can't stop the recording.
+Every answer is reused for at least 30 s, one request per question runs at a
+time, and a failure is remembered for 30 s, so a slow or broken CTA server doesn't
+hold every board up. A daily budget keeps the key well under CTA's limit, with a
+part kept back so heavy use of the app can't stop the history recording.
 """
 
 from __future__ import annotations
@@ -32,8 +31,7 @@ ARRIVALS_TTL = 30      # seconds a station's arrivals are reused
 FOLLOW_TTL = 30        # seconds one train's remaining stops are reused
 ALERTS_TTL = 120       # seconds the alerts list is reused
 FAIL_TTL = 30          # seconds a failed request is not tried again
-# Train Tracker normally answers in well under a second. Giving up after a few
-# seconds lets a board fall back to the schedule instead of hanging.
+# Normally it answers in well under a second. Past this, boards use the schedule.
 LIVE_TIMEOUT = httpx.Timeout(8.0, connect=5.0)
 
 DAILY_BUDGET = 80_000      # Train Tracker requests per day (CTA's limit: 100,000)
@@ -91,8 +89,7 @@ class TrainTracker:
 
     # ---- daily budget ----------------------------------------------------------------
     def load_budget(self) -> None:
-        """Carry today's count over a restart, so restarts can't add up to more
-        than the daily budget."""
+        """Carry today's count over a restart."""
         if not self.budget_path:
             return
         try:
@@ -153,8 +150,7 @@ class TrainTracker:
         return body
 
     async def positions(self, recorder: bool = False) -> dict:
-        """Every train on every line. Shared by the map, the recorder and the
-        check that a train exists before following it."""
+        """Every train on every line."""
         return await self.cache.get(
             "positions", ARRIVALS_TTL,
             lambda: self.call("ttpositions.aspx", {"rt": POSITION_ROUTES}, recorder=recorder))

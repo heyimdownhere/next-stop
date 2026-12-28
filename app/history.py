@@ -1,17 +1,12 @@
 """Long-term history of realtime observations, stored in SQLite under /config.
 
-Records, per service day, the latest realtime prediction for every
-trip/stop pair (so the final value before a train leaves approximates what
-actually happened), cancellations, and every service alert seen.
+For every train, stop and service day it keeps the latest prediction, so the last
+one before the train leaves is close to what happened, plus every alert seen and
+sampled train positions.
 
-Each service day is also summed up as one row per train (train_days: how late
-it was at its last stop, the most it was late, whether it was cancelled). The
-per-stop detail is kept for `detail_days` (90 by default), the summaries and
-alerts for the whole retention period: a year of detail is about 1 GB, a year
-of summaries a few tens of MB.
-
-Train positions (train_positions: where each train was, about once a minute
-or two while it moves) are detail too, kept for `detail_days`.
+Each day is also summed up as one row per train (train_days). The detail and the
+positions are kept for `detail_days`, the summaries and alerts for the whole
+retention period: a year of detail is about 1 GB, of summaries a few tens of MB.
 """
 
 from __future__ import annotations
@@ -136,7 +131,7 @@ def summarize_trains(service_date: str, rows: list[dict]) -> list[tuple]:
         out.append((
             service_date, trip_id, stops[0]["route_id"], train_number(trip_id), stops[-1]["headsign"],
             min((r["scheduled"] for r in stops if r["scheduled"] is not None), default=None),
-            len(stops), sum(1 for r in ran if (r["delay"] or 0) >= ON_TIME_SECONDS),
+            len(stops), sum(not is_on_time(r["delay"]) for r in ran),
             max(delays, default=None), last["delay"] if ran else None, 0 if ran else 1,
         ))
     return out
@@ -177,6 +172,10 @@ ALERT_REFRESH = 600
 ON_TIME_SECONDS = 6 * 60
 
 
+def is_on_time(delay: int | None) -> bool:
+    return (delay or 0) < ON_TIME_SECONDS
+
+
 def day_type(service_date: str | None) -> str:
     """'weekday', 'saturday' or 'sunday' for a YYYY-MM-DD service date."""
     try:
@@ -186,21 +185,20 @@ def day_type(service_date: str | None) -> str:
     return "saturday" if wd == 5 else "sunday" if wd == 6 else "weekday"
 
 
-def _summarize(g: dict) -> dict:
-    ran = g["n"] - g["cancelled"]
+def _rates(r: dict, total: int) -> dict:
+    """On-time share, average and worst delay of `total` trains, from their
+    `cancelled`, `on_time`, `delay_sum` and `worst`."""
+    ran = total - r["cancelled"]
     return {
-        "observations": g["n"],
-        "on_time_pct": round(100 * g["on_time"] / ran, 1) if ran else None,
-        "avg_delay_min": round(g["delay_sum"] / ran / 60, 1) if ran else None,
-        "worst_delay_min": round(g["worst"] / 60, 1),
-        "cancelled": g["cancelled"],
+        "on_time_pct": round(100 * r["on_time"] / ran, 1) if ran else None,
+        "avg_delay_min": round(r["delay_sum"] / ran / 60, 1) if ran else None,
+        "worst_delay_min": round((r["worst"] or 0) / 60, 1),
+        "cancelled": r["cancelled"],
     }
 
 
 # On-time numbers per service day, summed up by SQLite (a year of train_days is
-# ~200,000 rows: no need to bring them all into Python). A train is on time if it
-# reached its last stop under 6 minutes late (Metra's own measure); delays under
-# zero (early) count as 0.
+# ~200,000 rows). Early trains count as 0 late.
 DAY_STATS = f"""
 SELECT service_date,
        COUNT(*) AS trains,
@@ -210,20 +208,6 @@ SELECT service_date,
        MAX(CASE WHEN cancelled = 0 THEN MAX(COALESCE(max_delay, 0), 0) END) AS worst
 FROM train_days WHERE {{where}} GROUP BY service_date ORDER BY service_date
 """
-
-
-def _day_stats(r: dict) -> dict:
-    """A DAY_STATS row -> the numbers the history page shows for that day."""
-    ran = r["trains"] - r["cancelled"]
-    return {
-        "trains": r["trains"],
-        "on_time": r["on_time"],
-        "on_time_pct": round(100 * r["on_time"] / ran, 1) if ran else None,
-        "late": ran - r["on_time"],
-        "cancelled": r["cancelled"],
-        "avg_delay_min": round(r["delay_sum"] / ran / 60, 1) if ran else None,
-        "worst_delay_min": round((r["worst"] or 0) / 60, 1),
-    }
 
 
 class History(SqliteStore):
@@ -248,28 +232,21 @@ class History(SqliteStore):
     def record_observations(self, rows: list[tuple]) -> None:
         """rows: (service_date, trip_id, stop_id, route_id, headsign, seq,
         scheduled, predicted, delay, cancelled, delay_reason)."""
-        if not self._db or not rows:
-            return
         now = int(time.time())
-        params = [
+        self._write_many(UPSERT_OBS, [
             (d, t, st, r, h, seq, sched, pred, delay, delay, int(c), reason, now, now)
-            for (d, t, st, r, h, seq, sched, pred, delay, c, reason) in rows
-        ]
-        self._write_many(UPSERT_OBS, params)
+            for (d, t, st, r, h, seq, sched, pred, delay, c, reason) in rows])
 
     def record_positions(self, rows: list[tuple]) -> None:
         """rows: (service_date, trip_id, ts, lat, lon, vehicle), lat/lon in degrees."""
-        if not self._db or not rows:
-            return
         self._write_many(INSERT_POSITION, [
             (d, t, int(ts), round(lat * POSITION_SCALE), round(lon * POSITION_SCALE), v)
             for (d, t, ts, lat, lon, v) in rows])
 
     def record_alerts(self, alerts, now: float | None = None) -> int:
-        """Log the alerts in a fetch. A row is only written again when its text
-        changed or its last_seen is ALERT_REFRESH old: the same alerts come back
-        on every fetch, and rewriting them all each time only wears the disk.
-        Returns how many rows were written."""
+        """Log the alerts in a fetch; returns how many rows were written. The same
+        alerts come back every time, so a row is only written again when its text
+        changed or its last_seen is ALERT_REFRESH old."""
         if not self._db or not alerts:
             return 0
         now = int(time.time() if now is None else now)
@@ -283,21 +260,19 @@ class History(SqliteStore):
                 continue
             params.append((*row, now, now))
             written[key] = (content, now)
-        if params:
-            self._write_many(UPSERT_ALERT, params)  # one commit for the whole fetch
-            self._alerts_written.update(written)   # only once it's really stored
+        self._write_many(UPSERT_ALERT, params)
+        self._alerts_written.update(written)   # only once it's really stored
         if len(self._alerts_written) > 2000:  # forget alerts that ended long ago
             self._alerts_written = {k: v for k, v in self._alerts_written.items()
                                     if now - v[1] < 2 * ALERT_REFRESH}
         return len(params)
 
     def summarize(self, now: float | None = None) -> int:
-        """Sum up each service day not yet summed up, from its stop rows, into
-        train_days. Today and yesterday are done again each time (trains still
-        running, after-midnight trips); older days once. Returns days done."""
+        """Sum up each service day not yet final into train_days. Today and yesterday
+        are done again each time (trains still running). Returns days done."""
         if not self._db:
             return 0
-        today = datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
+        today = self._date(now)
         oldest = self._query_one("SELECT MIN(service_date) FROM stop_observations")
         if not oldest or not oldest[0]:
             return 0
@@ -307,26 +282,16 @@ class History(SqliteStore):
             return 0
         final = {r["service_date"] for r in self._query("SELECT service_date FROM summarized_days")}
         done = 0
-        while day <= today:
-            d = day.isoformat()
-            day += timedelta(days=1)
+        for d in ((day + timedelta(days=i)).isoformat() for i in range((today - day).days + 1)):
             if d in final:
                 continue
             rows = self._query(
                 """SELECT trip_id, route_id, headsign, stop_sequence, scheduled, delay, max_delay, cancelled
                    FROM stop_observations WHERE service_date = ?""", (d,))
-            trains = summarize_trains(d, rows)
-            is_final = date.fromisoformat(d) < today - timedelta(days=1)
-            with self._lock:
-                self._db.execute("BEGIN")
-                try:
-                    self._db.executemany(UPSERT_TRAIN_DAY, trains)
-                    if is_final:
-                        self._db.execute("INSERT OR IGNORE INTO summarized_days VALUES (?)", (d,))
-                    self._db.execute("COMMIT")
-                except Exception:
-                    self._db.execute("ROLLBACK")
-                    raise
+            with self._lock, self._transaction(self._db) as db:
+                db.executemany(UPSERT_TRAIN_DAY, summarize_trains(d, rows))
+                if date.fromisoformat(d) < today - timedelta(days=1):
+                    db.execute("INSERT OR IGNORE INTO summarized_days VALUES (?)", (d,))
             done += 1
         if done:
             self._days_cache.clear()
@@ -342,9 +307,9 @@ class History(SqliteStore):
         self.summarize(now)
         cutoff = int(now) - self.retention_days * 86400
         detail_cutoff = int(now) - self.detail_days * 86400
-        oldest_day = datetime.fromtimestamp(cutoff, self.tz).date().isoformat()
-        # Batched: the first prune after the update drops months of detail
-        # (millions of rows), which in one go would hold up recording for seconds.
+        oldest_day = self._date(cutoff).isoformat()
+        # Batched: dropping months of detail (millions of rows) in one go would hold
+        # up recording for seconds.
         n = self._delete_batched("stop_observations", "scheduled < ?", (cutoff,))
         # The "+" keeps SQLite on the `scheduled` index: through the service_date
         # one, each batch would re-read every recent summed-up day.
@@ -353,7 +318,7 @@ class History(SqliteStore):
             "scheduled < ? AND +service_date IN (SELECT service_date FROM summarized_days)", (detail_cutoff,))
         n += self._delete_batched(
             "train_positions", "service_date < ?",
-            (datetime.fromtimestamp(detail_cutoff, self.tz).date().isoformat(),), key="service_date, trip_id, ts")
+            (self._date(detail_cutoff).isoformat(),), key="service_date, trip_id, ts")
         with self._lock:
             if not self._db:
                 return n
@@ -367,6 +332,14 @@ class History(SqliteStore):
         return n
 
     # ---- reads ----------------------------------------------------------
+    def _date(self, t: float | None = None) -> date:
+        """The local date at `t` (default: now)."""
+        return datetime.fromtimestamp(time.time() if t is None else t, self.tz).date()
+
+    def _first_day(self, days: int, now: float | None) -> str:
+        """The first of the last `days` days, counting today."""
+        return (self._date(now) - timedelta(days=days - 1)).isoformat()
+
     def _grouped_stats(self, stop_ids: list[str], days: int, hhmm_fn) -> dict[tuple, dict]:
         """On-time stats per (route, scheduled HH:MM, destination, day type).
 
@@ -391,14 +364,11 @@ class History(SqliteStore):
             d = max(r["delay"] or 0, 0)
             g["delay_sum"] += d
             g["worst"] = max(g["worst"], d)
-            if d < ON_TIME_SECONDS:
-                g["on_time"] += 1
-        return {key: _summarize(g) for key, g in groups.items()}
+            g["on_time"] += is_on_time(d)
+        return {key: {"observations": g["n"], **_rates(g, g["n"])} for key, g in groups.items()}
 
     def station_reliability(self, stop_ids: list[str], days: int, hhmm_fn) -> list[dict]:
-        """On-time stats for every scheduled departure seen at a station. Shares
-        departure_stats' cache: the answer is worked out from every row of
-        `days` days, and a few minutes old changes nothing."""
+        """On-time stats for every scheduled departure seen at a station."""
         out = [
             {"route_id": route, "scheduled_time": hhmm, "destination": headsign, "day_type": dt, **stats}
             for (route, hhmm, headsign, dt), stats in self.departure_stats(stop_ids, days, hhmm_fn).items()
@@ -407,7 +377,7 @@ class History(SqliteStore):
         return out
 
     def departure_stats(self, stop_ids: list[str], days: int, hhmm_fn) -> dict[tuple, dict]:
-        """Like station_reliability, keyed for lookup from the departure board. Cached."""
+        """station_reliability, keyed for lookup from the departure board. Cached."""
         key = (tuple(sorted(stop_ids)), days)
         cached = self._dep_cache.get(key)
         if cached is None:
@@ -422,28 +392,25 @@ class History(SqliteStore):
         cached = self._days_cache.get(key)
         if cached is not None:
             return cached
-        since = (datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
-                 - timedelta(days=days - 1)).isoformat()
-        where, params = "service_date >= ?", [since]
+        where, params = "service_date >= ?", [self._first_day(days, now)]
         if routes:
             where += f" AND route_id IN ({','.join('?' * len(routes))})"
             params += routes
-        out = [{"service_date": r["service_date"], "day_type": day_type(r["service_date"]), **_day_stats(r)}
+        out = [{"service_date": r["service_date"], "day_type": day_type(r["service_date"]), "trains": r["trains"],
+                "on_time": r["on_time"], "late": r["trains"] - r["cancelled"] - r["on_time"], **_rates(r, r["trains"])}
                for r in self._query(DAY_STATS.format(where=where), tuple(params))]
         return self._days_cache.put(key, out)
 
     def train(self, route_id: str, train: str, days: int, now: float | None = None) -> list[dict]:
         """One train (by line and number) day by day, oldest first."""
-        since = (datetime.fromtimestamp(time.time() if now is None else now, self.tz).date()
-                 - timedelta(days=days - 1)).isoformat()
         rows = self._query(
             """SELECT service_date, trip_id, headsign, first_scheduled, stops, late_stops, max_delay,
                       end_delay, cancelled
                FROM train_days WHERE route_id = ? AND train = ? AND service_date >= ?
-               ORDER BY service_date""", (route_id, train, since))
+               ORDER BY service_date""", (route_id, train, self._first_day(days, now)))
         for r in rows:
             r["day_type"] = day_type(r["service_date"])
-            r["on_time"] = bool(not r["cancelled"] and max(r["end_delay"] or 0, 0) < ON_TIME_SECONDS)
+            r["on_time"] = not r["cancelled"] and is_on_time(r["end_delay"])
         return rows
 
     def alerts(self, days: int) -> list[dict]:
@@ -466,39 +433,35 @@ class History(SqliteStore):
         at most about `limit` rows (the newest ones if there are more)."""
         # service_date narrows the search to a few days of the table (its key starts
         # with it); a train after midnight belongs to the day before.
-        def day(t: float) -> date:
-            return datetime.fromtimestamp(min(max(t, 86400), YEAR_3000), self.tz).date()
-        first, last = (day(since) - timedelta(days=1)).isoformat(), day(until).isoformat()
+        first, last = (self._date(min(max(t, 86400), YEAR_3000)) for t in (since, until))
         return self._export(
             "train_positions", "ts", "service_date BETWEEN ? AND ? AND ts >= ? AND ts < ?",
-            (first, last, int(since), int(until)), limit,
+            ((first - timedelta(days=1)).isoformat(), last.isoformat(), int(since), int(until)), limit,
             select=f"service_date, trip_id, ts, lat * 1.0 / {POSITION_SCALE} AS lat, "
                    f"lon * 1.0 / {POSITION_SCALE} AS lon, vehicle")
 
     def stats(self) -> dict:
-        """Row counts and size, for /api/status (asked every minute). Cached for a
-        few minutes, and cheap anyway: `observations` is worked out from the row
-        ids (an index lookup, not a count of a year of rows), so it's approximate."""
+        """Row counts and size, for /api/status (asked every minute). `observations` is
+        worked out from the row ids, not by counting a year of rows, so it's approximate."""
         if not self._db:
             return {"enabled": False}
         cached = self._stats_cache.get("stats")
         if cached is not None:
             return cached
+
+        def one(expr: str, table: str):
+            return (self._query_one(f"SELECT {expr} FROM {table}") or (None,))[0]
+
         # Two queries on purpose: SQLite answers MIN or MAX of the row id from the
-        # end of the table, but not both in one query (that reads every row).
-        top = self._query_one("SELECT MAX(rowid) FROM stop_observations")
-        bottom = self._query_one("SELECT MIN(rowid) FROM stop_observations")
-        span = (top[0] - bottom[0] + 1,) if top and bottom and top[0] is not None else ()
-        oldest = self._query_one("SELECT MIN(scheduled) FROM stop_observations")
-        alerts = self._query_one("SELECT COUNT(*) FROM alerts_log")
-        positions = self._query_one("SELECT MIN(service_date) FROM train_positions")
+        # end of the table, but both in one query read every row.
+        top, bottom = one("MAX(rowid)", "stop_observations"), one("MIN(rowid)", "stop_observations")
         return self._stats_cache.put("stats", {
             "enabled": True,
             "retention_days": self.retention_days,
             "detail_days": self.detail_days,
-            "observations": (span[0] if span else None) or 0,
-            "oldest": oldest[0] if oldest else None,
-            "alerts": alerts[0] if alerts else 0,
-            "positions_since": positions[0] if positions else None,
+            "observations": 0 if top is None or bottom is None else top - bottom + 1,
+            "oldest": one("MIN(scheduled)", "stop_observations"),
+            "alerts": one("COUNT(*)", "alerts_log") or 0,
+            "positions_since": one("MIN(service_date)", "train_positions"),
             "size_bytes": self.size_bytes(),
         })

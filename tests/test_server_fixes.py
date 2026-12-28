@@ -496,3 +496,29 @@ def test_every_system_is_listed_and_served_under_its_own_path(tracker, tmp_path,
     paths = c.get("/openapi.json").json()["paths"]
     assert "/api/metra/next" in paths and "/api/cta/arrivals" in paths and "/api/next" not in paths
     assert paths["/api/metra/next"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith("NextTrains")
+
+
+def test_a_background_check_that_fails_runs_again(caplog):
+    from app.util import Repeating
+    calls = []
+    third = asyncio.Event()
+
+    async def work():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("once")
+        if len(calls) == 3:
+            third.set()
+
+    async def go():
+        job = Repeating(work, 0.001, "things")
+        await job.stop()                    # stopping one that never started is fine
+        job.start()
+        await asyncio.wait_for(third.wait(), 5)
+        await job.stop()
+        seen = len(calls)
+        await asyncio.sleep(0.01)
+        assert len(calls) == seen           # stopped for good
+
+    run(go())
+    assert "Checking things failed" in caplog.text

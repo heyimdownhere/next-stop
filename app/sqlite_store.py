@@ -1,8 +1,6 @@
-"""What the history databases have in common: one SQLite file under /config,
-opened once, with a schema version, a write lock, reads on their own
-connection (so they never wait for recording, or hold it up), exports that are
-read in batches and capped in size, and upkeep that gives deleted space back.
-"""
+"""What the history databases have in common: one SQLite file with a schema
+version, a writer connection behind a lock, reads on their own connection (so
+they never wait for recording, or hold it up), capped exports, and upkeep."""
 
 from __future__ import annotations
 
@@ -10,6 +8,7 @@ import logging
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
@@ -20,9 +19,8 @@ class SqliteStore:
     # Bump in a subclass when its tables change, and handle the old version in _migrate.
     SCHEMA_VERSION = 1
     LABEL = "History"
-    # Big deletes and the space they free are done a slice at a time, each its
-    # own short transaction with a pause after it, so recording (which needs the
-    # write lock every 30 s) never waits more than one slice.
+    # Big deletes and freeing their space go a slice at a time, with a pause after
+    # each, so recording (which needs the write lock every 30 s) waits for one at most.
     DELETE_BATCH = 5000      # rows
     VACUUM_BATCH = 250       # pages (4 KB each)
     BATCH_PAUSE = 0.02       # seconds
@@ -45,11 +43,19 @@ class SqliteStore:
         """Enabled and the database is open."""
         return self._db is not None
 
+    def _connect(self, database: str | Path, **kw) -> sqlite3.Connection:
+        db = sqlite3.connect(database, check_same_thread=False, **kw)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def _read_only(self) -> sqlite3.Connection:
+        return self._connect(f"file:{self.path}?mode=ro", uri=True)
+
     def open(self) -> None:
         if not self.enabled:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        db = self._connect(self.path, isolation_level=None)
         db.execute("PRAGMA busy_timeout=10000")
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
@@ -60,7 +66,6 @@ class SqliteStore:
                                f"(schema {version}, this version knows {self.SCHEMA_VERSION})")
         self._migrate(db, version)
         db.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
-        db.row_factory = sqlite3.Row
         self._db = db
         # WAL lets this connection read while the other one writes.
         self._reader = self._read_only()
@@ -82,6 +87,18 @@ class SqliteStore:
                 self._db = None
 
     # ---- helpers for subclasses -------------------------------------------------------
+    @staticmethod
+    @contextmanager
+    def _transaction(db: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+        """Everything in the block, or nothing. Call with the lock held."""
+        db.execute("BEGIN")
+        try:
+            yield db
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+
     def _query(self, sql: str, params: tuple = ()) -> list[dict]:
         """Rows as dicts, read on the reader connection (recording isn't held up)."""
         if not self._reader:
@@ -96,14 +113,12 @@ class SqliteStore:
             return tuple(self._reader.execute(sql, params).fetchone() or ())
 
     def maintain(self) -> None:
-        """Upkeep after pruning: give the space of deleted rows back to the disk
-        (incremental auto-vacuum), and keep the query planner's statistics fresh.
+        """Upkeep after pruning: give the space of deleted rows back to the disk, and
+        keep the query planner's statistics fresh.
 
-        A database made before this has auto-vacuum off; switching it on needs
-        one full VACUUM (a one-off that rewrites the file and needs as much free
-        space again). If that fails it's tried again at the next prune."""
-        if not self._db:
-            return
+        A new database has auto-vacuum off. Switching it on takes one full VACUUM,
+        which rewrites the file and needs as much free space again; if that fails
+        it's tried again at the next prune."""
         try:
             with self._lock:
                 if not self._db:
@@ -122,10 +137,8 @@ class SqliteStore:
             log.warning("%s upkeep failed (%s); trying again later", self.LABEL, exc)
 
     def _free_pages(self) -> None:
-        """Hand the free pages back to the disk, VACUUM_BATCH at a time.
-
-        The pragma frees one page per step, so it has to be read to the end
-        (a bare execute() frees a single page)."""
+        """Hand the free pages back to the disk, VACUUM_BATCH at a time. The pragma
+        frees a page per step, so it has to be read to the end (fetchall)."""
         left = None
         while True:
             with self._lock:
@@ -158,28 +171,15 @@ class SqliteStore:
         """All rows or none."""
         if not self._db or not rows:
             return
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                self._db.executemany(sql, rows)
-                self._db.execute("COMMIT")
-            except Exception:
-                self._db.execute("ROLLBACK")
-                raise
-
-    def _read_only(self) -> sqlite3.Connection:
-        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
-        db.row_factory = sqlite3.Row
-        return db
+        with self._lock, self._transaction(self._db) as db:
+            db.executemany(sql, rows)
 
     def _export(self, table: str, time_col: str, where: str, params: tuple, limit: int,
                 select: str = "*") -> tuple[dict, Iterator[dict]]:
-        """Rows of `table` matching `where`, oldest first, at most about `limit`.
-
-        If there are more, only the newest `limit` are returned (rows sharing
-        the cut-off second are all kept). Returns ({total, rows, truncated,
-        limit}, iterator). Reads happen on a separate read-only connection, in
-        batches: a big export neither fills memory nor blocks recording.
+        """Rows of `table` matching `where`, oldest first. If there are more than
+        `limit`, only the newest (rows sharing the cut-off second are all kept).
+        Returns ({total, rows, truncated, limit}, iterator). Read in batches on a
+        connection of its own: a big export neither fills memory nor blocks recording.
         """
         info = {"total": 0, "rows": 0, "truncated": False, "limit": limit}
         if not self._db:
@@ -199,15 +199,11 @@ class SqliteStore:
             db.close()
             raise
 
-        def rows(batch: int = 5000) -> Iterator[dict]:
+        def rows() -> Iterator[dict]:
             try:
                 cur = db.execute(f"SELECT {select} FROM {table} WHERE {where} ORDER BY {time_col}", params)
-                while True:
-                    chunk = cur.fetchmany(batch)
-                    if not chunk:
-                        break
-                    for r in chunk:
-                        yield dict(r)
+                while chunk := cur.fetchmany(5000):
+                    yield from map(dict, chunk)
             finally:
                 db.close()
 

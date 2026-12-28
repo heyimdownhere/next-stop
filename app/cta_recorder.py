@@ -8,21 +8,19 @@ in between); a train flagged as delayed starts or continues a delay.
 from __future__ import annotations
 
 from bisect import bisect_left
-from datetime import date, datetime
+from datetime import date
 from typing import Callable
 
 from .cta_history import MAX_GAP
 from .cta_live import iter_positions
-from .cta_schedule import TZ, CtaSchedule, group_key, parse_cta_time, service_date
+from .cta_schedule import CtaSchedule, group_key, midnight, parse_cta_time, service_date
 
 
 class Recorder:
     def __init__(self, get_schedule: Callable[[], CtaSchedule | None]):
         self._get_schedule = get_schedule
-        # What each train was doing at the last look, and when the last train
-        # left each station in each group (for the gap to the next one).
-        self._runs: dict[tuple[str, str], dict] = {}
-        self._last_dep: dict[tuple[str, str], float] = {}
+        self._runs: dict[tuple[str, str], dict] = {}        # (line, run) -> the train at the last look
+        self._last_dep: dict[tuple[str, str], float] = {}   # (station, group) -> when a train last left
         self._sched_cache: dict[tuple, list[float]] = {}
 
     def restore(self, last_arrivals: list[dict]) -> None:
@@ -51,10 +49,10 @@ class Recorder:
         times = self._sched_cache.get(key)
         if times is None:
             d = date.fromisoformat(sd)
-            midnight = datetime(d.year, d.month, d.day, tzinfo=TZ).timestamp()
+            base = midnight(d)
             by_service = schedule.deps.get(station, {}).get(gk, {})
             services = schedule.active_services(d)
-            times = sorted({midnight + secs for sid in services & by_service.keys() for secs, _ in by_service[sid]})
+            times = sorted({base + secs for sid in services & by_service.keys() for secs, _ in by_service[sid]})
             if len(self._sched_cache) > 5000:
                 self._sched_cache.clear()
             self._sched_cache[key] = times

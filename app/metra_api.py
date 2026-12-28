@@ -1,20 +1,20 @@
 """Metra's API: boards, timetable, trains, alerts, history and settings.
 
-Served twice: at /api/metra/... (the same layout as every other system), and
-at /api/... where it has always been, so Home Assistant sensors and bookmarks
-keep working.
+Served twice: at /api/metra/... like every other system, and at /api/..., which
+Home Assistant sensors and bookmarks use.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from .commute import SettingsChange, clean_changes, commute_leg
+from .commute import SettingsChange, clean_changes, commute_leg, save_changes
 from .config import Settings
 from .history import train_number
 from .tracker import AmbiguousStation, SameStation, Tracker, WrongDirection, normalize_direction
@@ -89,9 +89,7 @@ class NextTrains(BaseModel):
 class Commute(BaseModel):
     """GET /commute: the next trains from one station to another."""
 
-    model_config = ConfigDict(populate_by_name=True)
-
-    from_: Place
+    from_: Place = Field(alias="from")
     to: Place
     next_departure: str | None
     next_minutes: int | None
@@ -102,20 +100,10 @@ class Commute(BaseModel):
     generated_at: str | None
 
 
-Commute.model_fields["from_"].alias = "from"
-Commute.model_fields["from_"].serialization_alias = "from"
-Commute.model_fields["from_"].validation_alias = "from"
-Commute.model_rebuild(force=True)
-
-
 # ---- home/work ---------------------------------------------------------------------------
 class MetraCommute:
-    """The commute profile: home, work, switch time and workdays.
-
-    Values saved in the app win; anything not set there falls back to the
-    environment (HOME_STATION, HOME_DESTINATION, WORK_STATION,
-    COMMUTE_SWITCH_TIME, WORK_DAYS).
-    """
+    """The commute profile: home, work, switch time and workdays. What's saved in the
+    app wins; anything not set there falls back to the environment."""
 
     def __init__(self, tracker: Tracker, store: UserSettings, settings: Settings):
         self.tracker, self.store, self.settings = tracker, store, settings
@@ -134,8 +122,8 @@ class MetraCommute:
             return None
 
     def profile(self, now: float | None = None, cfg: dict | None = None) -> dict:
-        """`cfg`: saved settings to use instead of the stored ones (to check a
-        change before saving it). `leg` says which board to open now."""
+        """`cfg`: settings to use instead of the stored ones (to check a change before
+        saving it). `leg` says which board to open now."""
         cfg = self.store.load() if cfg is None else cfg
         settings, tracker = self.settings, self.tracker
         loaded = tracker.static is not None
@@ -178,6 +166,19 @@ def export_headers(info: dict) -> dict:
             "X-Export-Limit": str(info["limit"]), "X-Export-Truncated": "true" if info["truncated"] else "false"}
 
 
+def iso_time(ts: float, tz) -> str:
+    return datetime.fromtimestamp(ts, tz).isoformat(timespec="seconds")
+
+
+@contextmanager
+def known(what: str, hint: str = ""):
+    """A KeyError inside the block (an id the schedule doesn't have) becomes a 404."""
+    try:
+        yield
+    except KeyError as exc:
+        raise HTTPException(404, f"Unknown {what} {exc.args[0]!r}{hint}")
+
+
 def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> APIRouter:
     r = APIRouter(tags=["Metra"])
 
@@ -212,20 +213,16 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
     ):
         need_schedule()
         d = direction_or_400(direction)
-        try:
+        with known("station"):
             return _json(tracker.departures(station, limit, to=to or None, direction=d, route=route or None,
                                             include_skipped=skipped))
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
 
     @r.get("/destinations")
     def destinations(station: str = Query(..., min_length=1)):
         """Stations reachable on a direct train from `station`, nearest first (for the Going-to picker)."""
         need_schedule()
-        try:
+        with known("station"):
             return _json(tracker.destinations(station), headers={"Cache-Control": "public, max-age=3600"})
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
 
     @r.get("/line")
     def line(
@@ -235,10 +232,8 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         """Every train on a line still to run today, running ones first."""
         need_schedule()
         d = direction_or_400(direction)
-        try:
+        with known("line"):
             return _json(tracker.line_trains(route, d))
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown line {exc.args[0]!r}")
 
     @r.get("/schedule")
     def schedule(
@@ -253,9 +248,8 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         if d is None:
             raise HTTPException(400, "direction is required")
         try:
-            return tracker.line_schedule_json(route, d, day).response(request)
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown line {exc.args[0]!r}")
+            with known("line"):
+                return tracker.line_schedule_json(route, d, day).response(request)
         except ValueError:
             raise HTTPException(400, "day must be weekday, saturday or sunday")
 
@@ -263,10 +257,8 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
     def trip(trip_id: str = Query(..., min_length=1)):
         """One train's every stop with scheduled and expected times, and where it is if running."""
         need_schedule()
-        try:
+        with known("train"):
             return _json(tracker.trip_detail(trip_id))
-        except KeyError:
-            raise HTTPException(404, f"Unknown train {trip_id!r}")
 
     @r.get("/timetable")
     def timetable(
@@ -275,20 +267,16 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
     ):
         """Every train still to come today (until 3 AM) from a station, with live times where available."""
         need_schedule()
-        try:
+        with known("station"):
             return _json(tracker.timetable(station, to=to or None))
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
 
     @r.get("/trains")
     def trains(
         to: str | None = Query(None, description="Only trains that will still stop at this station"),
         frm: str | None = Query(None, alias="from", description="With `to`: only trains running from this station toward `to`"),
     ):
-        try:
+        with known("station"):
             return _json(tracker.trains(to=to or None, frm=frm or None))
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
 
     @r.get("/alerts")
     def alerts():
@@ -308,6 +296,9 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
             "detail": f"{exc.query!r} matches more than one station; use an id: {opts}",
             "options": exc.options,
         }, 400)
+
+    def unknown_name(exc: KeyError) -> HTTPException:
+        return HTTPException(404, f"Unknown station {exc.args[0]!r}. See /api/stations for ids.")
 
     @r.get("/next", response_model=NextTrains, response_model_exclude_unset=True)
     def next_trains(
@@ -330,7 +321,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         except AmbiguousStation as exc:
             return ambiguous(exc)
         except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}. See /api/stations for ids.")
+            raise unknown_name(exc)
         except SameStation:
             raise HTTPException(400, "station and to are the same station")
         except WrongDirection as exc:
@@ -369,7 +360,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         except AmbiguousStation as exc:
             return ambiguous(exc)
         except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}. See /api/stations for ids.")
+            raise unknown_name(exc)
 
     # ---- settings and the boards built on them -----------------------------------------
     @r.get("/settings")
@@ -389,27 +380,12 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
             raise HTTPException(503, "Schedule not loaded yet")
         changes = clean_changes(body, lambda sid: sid in s.stops)
 
-        def check(saved: dict) -> None:
-            # Home and work (from the app or the environment) can't be the same
-            # station. Checked on what would be saved, before anything is written.
-            p = commute.profile(cfg=saved)
-            if p["home_station"] and p["home_station"] == p["work_station"]:
-                name = tracker.station_label(p["home_station"])
-                raise HTTPException(400, f"Home and work can't both be {name}. Pick a different station for one of them.")
-
-        try:
-            commute.store.update(changes, check)
-        except OSError as exc:
-            log.warning("Could not save settings: %s", exc)
-            raise HTTPException(500, f"Could not save settings ({exc.__class__.__name__}). Check that /config is writable.")
+        save_changes(commute.store, changes, lambda saved: commute.profile(cfg=saved), tracker.station_label)
         return _json(commute.profile())
 
     def board(from_id: str, to_id: str | None, limit: int, extra: dict | None = None):
-        try:
-            data = tracker.departures(from_id, limit, to=to_id or None)
-        except KeyError as exc:
-            raise HTTPException(404, f"Unknown station {exc.args[0]!r}")
-        return _json({**data, **(extra or {})})
+        with known("station"):
+            return _json({**tracker.departures(from_id, limit, to=to_id or None), **(extra or {})})
 
     @r.get("/home")
     def home(limit: int = Query(5, ge=1, le=50)):
@@ -446,18 +422,10 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
         need_history()
         need_schedule()
         days = min(days, tracker.history.retention_days)  # nothing older is kept
-        try:
+        with known("station"):
             stop_ids = tracker.station_stops(station)
-        except KeyError:
-            raise HTTPException(404, f"Unknown station {station!r}")
-        tz = tracker.static.tz
-        return _json({
-            "station": station,
-            "days": days,
-            "departures": tracker.history.station_reliability(
-                stop_ids, days, hhmm_in(tz)
-            ),
-        })
+        return _json({"station": station, "days": days, "departures": tracker.history.station_reliability(
+            stop_ids, days, hhmm_in(tracker.static.tz))})
 
     @r.get("/history/alerts")
     def history_alerts(days: int = Query(30, ge=1, le=3650)):
@@ -544,7 +512,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
             for row in rows:
                 for k in ("scheduled", "predicted"):
                     if row[k] is not None:
-                        row[k] = datetime.fromtimestamp(row[k], tz).isoformat(timespec="seconds")
+                        row[k] = iso_time(row[k], tz)
                 yield row
 
         return csv_response(f"metra-history-{days}d.csv", EXPORT_COLUMNS, readable(), export_headers(info))
@@ -564,7 +532,7 @@ def make_router(tracker: Tracker, commute: MetraCommute, settings: Settings) -> 
 
         def readable():
             for row in rows:
-                row["time"] = datetime.fromtimestamp(row["ts"], tz).isoformat(timespec="seconds")
+                row["time"] = iso_time(row["ts"], tz)
                 row["train"] = train_number(row["trip_id"])
                 row["lat"], row["lon"] = round(row["lat"], 5), round(row["lon"], 5)
                 yield row

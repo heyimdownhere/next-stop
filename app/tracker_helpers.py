@@ -9,13 +9,11 @@ from datetime import date
 
 from . import realtime as rtp
 
-USER_AGENT = "next-stop/1.0 (self-hosted)"
-
 # A vehicle position older than this is dropped from the map (it stopped reporting).
 STALE_VEHICLE_SECONDS = 180
 SNAP_MAX_M = 150  # GPS points this close to the drawn track are moved onto it
-# On-time history shown on the board: look back this many days, and only show
-# stats once a departure has been seen on at least this many days.
+# On-time history on the board: days to look back, and the fewest days a
+# departure must have been seen on.
 BOARD_HISTORY_DAYS = 30
 BOARD_HISTORY_MIN_OBS = 5
 
@@ -78,6 +76,7 @@ STATION_ALIASES = {
 
 def _norm_name(x: str) -> str:
     return re.sub(r"[^a-z0-9]", "", x.lower())
+
 
 DELAY_EFFECTS = {"SIGNIFICANT_DELAYS", "REDUCED_SERVICE", "NO_SERVICE", "DETOUR", "MODIFIED_SERVICE"}
 NON_DELAY_EFFECTS = {"ACCESSIBILITY_ISSUE", "STOP_MOVED", "NO_EFFECT", "ADDITIONAL_SERVICE"}

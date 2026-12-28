@@ -170,7 +170,7 @@ def test_one_alert_can_have_its_own_settings(tracker, tmp_path):  # noqa: F811
     with pytest.raises(KeyError):
         a.update_watch(a.device(TABLET), w.id, minutes=5)    # not the tablet's alert
     a.update_watch(dev, w.id, reset=True)
-    assert not w.custom and a.view(w)["settings"]["alerts"] == ["minutes"]
+    assert not a.view(w)["custom"] and a.view(w)["settings"]["alerts"] == ["minutes"]
 
 
 def test_each_device_has_its_own_topic_alerts_and_settings(tracker, tmp_path):  # noqa: F811

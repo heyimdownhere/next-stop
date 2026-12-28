@@ -1,5 +1,5 @@
 /* Map for Next Stop: MapLibre GL with switchable basemaps, opacity
- * controls, 3D buildings and layer toggles. Exposes window.MetraMap. */
+ * controls, 3D buildings and layer toggles. Exposes window.MetraMap.lazy. */
 (function () {
   "use strict";
 
@@ -21,12 +21,10 @@
     lines: true,
   };
 
-  // Backgrounds. The map ones are served by the server itself from a Chicago-area
-  // OpenStreetMap extract it downloads once (see app/basemap.py), so the
-  // browser never contacts a map server for them. "simple" needs no map at
-  // all. Satellite is the only online option and is labelled as such.
-  // If the server's map isn't available yet, the map ones fall back to the matching
-  // online OpenFreeMap style (free, no key), and to "simple" if that fails too.
+  // Backgrounds. The map ones come from the server itself, from a Chicago-area OpenStreetMap
+  // extract it downloads once (see app/basemap.py), so the browser contacts no map server for
+  // them; until it has one they fall back to the matching online OpenFreeMap style (free, no
+  // key), and to "simple" (no map at all) if that fails too.
   const OFM = (name) => `https://tiles.openfreemap.org/styles/${name}`;
   const ONLINE = { light: [OFM("positron")], dark: [OFM("dark"), OFM("fiord")] };
   const BASEMAPS = {
@@ -50,10 +48,9 @@
     attribution: 'Rail overlay: <a href="https://www.openrailwaymap.org/" target="_blank" rel="noopener">OpenRailwayMap</a> (CC-BY-SA)',
   };
   const LOOP = [-87.6345, 41.8812];
-  // Buildings appear from street level in (by the camera's zoom). The layer itself
-  // starts lower: when the map is tilted, the far distance is drawn from
-  // lower-zoom tiles, and a layer that skipped those left a hard edge where
-  // 3D buildings stopped and flat footprints began.
+  // Buildings appear from street level in (by the camera's zoom). The layer itself starts
+  // lower: when the map is tilted, the far distance is drawn from lower-zoom tiles, and a
+  // layer that skipped those left a hard edge where the 3D buildings stopped.
   const BUILDINGS_MIN_ZOOM = 15;
   const BUILDINGS_TILE_MIN_ZOOM = 13;
 
@@ -69,7 +66,7 @@
     return s;
   }
 
-  function isLight() { return document.documentElement.dataset.theme === "light"; }
+  const isLight = () => document.documentElement.dataset.theme === "light";
 
   function createMap({ container, onStationClick, popupHtml, onTrainSelect, onLineFocus, dataCredit }) {
     const settings = loadSettings();
@@ -81,20 +78,19 @@
     const localReady = () => !!(mapStatus && mapStatus.available);
     const flavorFor = (name) => (BASEMAPS[name].local === "auto" ? (isLight() ? "light" : "dark") : BASEMAPS[name].local);
 
+    const vectorTiles = () => ({
+      type: "vector",
+      tiles: [`${origin}/map/tiles/{z}/{x}/{y}.mvt`],
+      maxzoom: (mapStatus && mapStatus.max_zoom) || 15,
+      attribution: MAP_ATTR,
+    });
     // A full map style whose tiles, fonts and icons all come from the server.
     function localStyle(flavor) {
       return {
         version: 8,
         glyphs: `${origin}/map/assets/fonts/{fontstack}/{range}.pbf`,
         sprite: `${origin}/map/assets/sprites/v4/${flavor}`,
-        sources: {
-          protomaps: {
-            type: "vector",
-            tiles: [`${origin}/map/tiles/{z}/{x}/{y}.mvt`],
-            maxzoom: (mapStatus && mapStatus.max_zoom) || 15,
-            attribution: MAP_ATTR,
-          },
-        },
+        sources: { protomaps: vectorTiles() },
         layers: basemaps.layers("protomaps", basemaps.namedFlavor(flavor), { lang: "en" }),
       };
     }
@@ -102,7 +98,7 @@
     // A style made only of our background (plus satellite imagery if chosen).
     function ownStyle(name) {
       const style = { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": themeBg() } }] };
-      const r = BASEMAPS[name] && BASEMAPS[name].raster;
+      const r = BASEMAPS[name].raster;
       if (r) {
         style.sources.sat = { type: "raster", tiles: r.tiles, tileSize: 256, attribution: r.attribution, maxzoom: 19 };
         style.layers.push({ id: "sat", type: "raster", source: "sat" });
@@ -121,7 +117,7 @@
       pitchWithRotate: true,
     });
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-left");
-    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: dataCredit ? dataCredit() : "Data: Metra" }), "bottom-right");
+    map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: dataCredit() }), "bottom-right");
     map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false }, trackUserLocation: false }), "top-left");
 
     let markReady;
@@ -129,6 +125,8 @@
     const trainMarkers = new Map();
     let lastTrains = null;
     let buildingsAdded = false;
+    const trainById = (id) => lastTrains && lastTrains.trains.find((t) => t.id === id);
+    const trainByTrip = (trip) => lastTrains && lastTrains.trains.find((t) => t.trip_id === trip);
     // Overlay data is kept here so it can be re-added after a background change
     // (switching styles replaces every source and layer).
     let linesData = { type: "FeatureCollection", features: [] };
@@ -139,8 +137,7 @@
     const failedOnline = new Set();  // online targets that couldn't load (not retried until you pick again)
 
     // ---- apply settings ----------------------------------------------------
-    function activeBasemap() { return currentBase; }
-
+    const show = (layer, on) => map.setLayoutProperty(layer, "visibility", on ? "visible" : "none");
     function applyBasemap() {
       if (map.getLayer("bg")) map.setPaintProperty("bg", "background-color", themeBg());
       if (map.getLayer("base-dim")) {
@@ -149,7 +146,7 @@
         map.setPaintProperty("base-dim", "background-opacity", 1 - settings.basemapOpacity / 100);
       }
       if (map.getLayer("rail")) {
-        map.setLayoutProperty("rail", "visibility", settings.rail ? "visible" : "none");
+        show("rail", settings.rail);
         map.setPaintProperty("rail", "raster-opacity", settings.railOpacity / 100);
       }
       if (map.getLayer("buildings-3d")) {
@@ -157,10 +154,9 @@
       }
     }
 
-    // Which style should be shown for a chosen background right now:
-    // The server's map -> online fallback -> simple.
+    // The style to show for a chosen background right now: the server's map, else online, else simple.
     function resolved(name) {
-      const b = BASEMAPS[name] || BASEMAPS.auto;
+      const b = BASEMAPS[name];
       if (b.local) {
         const flavor = flavorFor(name);
         if (localReady()) return `local-${flavor}`;
@@ -170,7 +166,7 @@
         return failedOnline.has(online) ? "simple" : online;
       }
       if (b.styles) return failedOnline.has(`online-${name}`) ? "simple" : `online-${name}`;
-      return BASEMAPS[name] ? name : "simple";
+      return name;
     }
 
     function onlineUrls(target) {
@@ -178,9 +174,14 @@
       return ONLINE[key] || (BASEMAPS[key] && BASEMAPS[key].styles) || [];
     }
 
+    function endAttempt() {
+      if (attempt) clearTimeout(attempt.timer);
+      attempt = null;
+    }
+
     // Switch the background. Overlays are re-added on "style.load".
     function setBasemap(name) {
-      if (attempt) { clearTimeout(attempt.timer); attempt = null; }
+      endAttempt();
       const target = resolved(name);
       currentBase = target;
       if (target.startsWith("local-")) {
@@ -196,7 +197,7 @@
         tryOnline(target, onlineUrls(target), 0);
         return;
       }
-      map.setStyle(ownStyle(currentBase === "satellite" ? "satellite" : "simple"), { diff: false });
+      map.setStyle(ownStyle(currentBase), { diff: false });
     }
 
     function tryOnline(target, urls, index) {
@@ -216,8 +217,8 @@
 
     function onlineFailed(url) {
       if (!attempt || attempt.url !== url) return;
-      clearTimeout(attempt.timer);
       const { target, urls, index } = attempt;
+      endAttempt();
       tryOnline(target, urls, index + 1);
     }
 
@@ -234,33 +235,24 @@
     }
 
     function updateMapStatusLine() {
-      const el = document.getElementById("map-dl-status");
-      if (!el) return;
-      const st = mapStatus;
-      let text = "";
-      if (!st) text = "";
-      else if (st.state === "downloading") {
-        const p = st.progress || {};
-        const pct = p.stage === "tiles" && p.total ? ` ${Math.round((100 * p.done) / p.total)}%` : "";
-        text = `The server is downloading the map${pct}. Using the online map (or Simple) until it's ready.`;
-      } else if (st.state === "ready") text = `Map stored on the server (${Math.round((st.size || 0) / 1e6)} MB).`;
-      else if (st.state === "error") text = `Map download failed: ${st.error}. Using the online map (or Simple); it will retry.`;
-      else if (st.state === "disabled") text = "Map download is turned off (MAP_DOWNLOAD=false).";
-      else text = "Map not downloaded yet.";
-      el.textContent = text;
+      const st = mapStatus || {}, p = st.progress || {};
+      const pct = p.stage === "tiles" && p.total ? ` ${Math.round((100 * p.done) / p.total)}%` : "";
+      document.getElementById("map-dl-status").textContent = !mapStatus ? "" : {
+        downloading: `The server is downloading the map${pct}. Using the online map (or Simple) until it's ready.`,
+        ready: `Map stored on the server (${Math.round((st.size || 0) / 1e6)} MB).`,
+        error: `Map download failed: ${st.error}. Using the online map (or Simple); it will retry.`,
+        disabled: "Map download is turned off (MAP_DOWNLOAD=false).",
+      }[st.state] || "Map not downloaded yet.";
     }
 
     function showNote(text) {
       const note = document.getElementById("map-note");
-      if (!note) return;
       note.textContent = text;
       note.hidden = false;
     }
 
     function buildingColor() {
-      const active = activeBasemap();
-      const light = active === "local-light" || active === "online-light" || active === "online-streets"
-        || (active === "simple" && isLight());
+      const light = ["local-light", "online-light", "online-streets"].includes(currentBase) || (currentBase === "simple" && isLight());
       return [
         "interpolate", ["linear"], ["coalesce", ["get", "render_height"], 0],
         0, light ? "#d6dbe2" : "#2a3340",
@@ -281,10 +273,7 @@
       if (!map.getSource("protomaps")) {
         if (!localReady()) return;
         source = "buildings-src";
-        map.addSource(source, {
-          type: "vector", tiles: [`${origin}/map/tiles/{z}/{x}/{y}.mvt`],
-          maxzoom: (mapStatus && mapStatus.max_zoom) || 15, attribution: MAP_ATTR,
-        });
+        map.addSource(source, vectorTiles());
       }
       buildingsAdded = true;
       map.addLayer({
@@ -307,7 +296,7 @@
     function applyBuildings(animate) {
       if (settings.buildings) ensureBuildings();
       if (map.getLayer("buildings-3d")) {
-        map.setLayoutProperty("buildings-3d", "visibility", settings.buildings ? "visible" : "none");
+        show("buildings-3d", settings.buildings);
         map.setPaintProperty("buildings-3d", "fill-extrusion-opacity", buildingOpacity());
       }
       if (animate) {
@@ -322,10 +311,10 @@
 
     function applyOverlays() {
       if (map.getLayer("lines")) {
-        map.setLayoutProperty("lines", "visibility", settings.lines ? "visible" : "none");
+        show("lines", settings.lines);
         applyLineHighlight();
       }
-      if (map.getLayer("stations")) map.setLayoutProperty("stations", "visibility", settings.stations ? "visible" : "none");
+      if (map.getLayer("stations")) show("stations", settings.stations);
       container.classList.toggle("hide-trains", !settings.trains);
     }
 
@@ -336,7 +325,7 @@
     }
 
     function addOverlays() {
-      if (attempt) { clearTimeout(attempt.timer); attempt = null; }
+      endAttempt();
       buildingsAdded = false;
       if (currentBase !== "simple") {
         // Sits on top of the background; its opacity implements "Basemap opacity".
@@ -392,23 +381,24 @@
     function buildPanel() {
       const btn = document.getElementById("map-settings-btn");
       const panel = document.getElementById("map-settings");
-      const basemapOpts = Object.entries(BASEMAPS).map(([k, b]) => [k, b.label]);
+      const check = (k, label) => `<label class="row check"><input type="checkbox" data-k="${k}"><span>${label}</span></label>`;
+      const slider = (k, label, min = 10, max = 100, step = 5) => `<label class="row slider"><span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" data-k="${k}"><output></output></label>`;
       panel.innerHTML = `
         <h3>Map</h3>
         <label class="row"><span>Basemap</span>
-          <select data-k="basemap">${basemapOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+          <select data-k="basemap">${Object.entries(BASEMAPS).map(([k, b]) => `<option value="${k}">${b.label}</option>`).join("")}</select></label>
         <p class="hint" id="map-dl-status"></p>
-        <label class="row slider"><span>Basemap opacity</span><input type="range" min="0" max="100" step="5" data-k="basemapOpacity"><output></output></label>
-        <label class="row check"><input type="checkbox" data-k="rail"><span>Railway tracks overlay</span></label>
-        <label class="row slider"><span>Tracks opacity</span><input type="range" min="10" max="100" step="5" data-k="railOpacity"><output></output></label>
-        <label class="row check"><input type="checkbox" data-k="buildings"><span>3D buildings <small class="hint">(appear when zoomed in to street level)</small></span></label>
-        <label class="row slider"><span>Building opacity</span><input type="range" min="10" max="100" step="5" data-k="buildingOpacity"><output></output></label>
+        ${slider("basemapOpacity", "Basemap opacity", 0)}
+        ${check("rail", "Railway tracks overlay")}
+        ${slider("railOpacity", "Tracks opacity")}
+        ${check("buildings", '3D buildings <small class="hint">(appear when zoomed in to street level)</small>')}
+        ${slider("buildingOpacity", "Building opacity")}
         <h3>Metra</h3>
-        <label class="row check"><input type="checkbox" data-k="lines"><span>Lines</span></label>
-        <label class="row slider"><span>Line opacity</span><input type="range" min="10" max="100" step="5" data-k="lineOpacity"><output></output></label>
-        <label class="row slider"><span>Line width</span><input type="range" min="1" max="10" step="1" data-k="lineWidth"><output></output></label>
-        <label class="row check"><input type="checkbox" data-k="stations"><span>Stations</span></label>
-        <label class="row check"><input type="checkbox" data-k="trains"><span>Trains</span></label>
+        ${check("lines", "Lines")}
+        ${slider("lineOpacity", "Line opacity")}
+        ${slider("lineWidth", "Line width", 1, 10, 1)}
+        ${check("stations", "Stations")}
+        ${check("trains", "Trains")}
         <div class="btns">
           <button type="button" data-act="reset-view">Reset view</button>
           <button type="button" data-act="defaults">Defaults</button>
@@ -425,8 +415,8 @@
         // Nothing to fade on the Simple background.
         const op = panel.querySelector('[data-k="basemapOpacity"]');
         op.disabled = settings.basemap === "simple";
-        updateMapStatusLine();
         op.closest(".row").classList.toggle("disabled", op.disabled);
+        updateMapStatusLine();
       };
       sync();
       panel.addEventListener("input", (e) => {
@@ -440,10 +430,9 @@
         else ready.then(() => applyAll(k === "buildings"));
       });
       panel.addEventListener("click", (e) => {
-        const act = e.target.closest("[data-act]");
-        if (!act) return;
-        if (act.dataset.act === "reset-view") { map.easeTo({ pitch: 0, bearing: 0, duration: 600 }); fitLines(); }
-        if (act.dataset.act === "defaults") {
+        const act = (e.target.closest("[data-act]") || { dataset: {} }).dataset.act;
+        if (act === "reset-view") { map.easeTo({ pitch: 0, bearing: 0, duration: 600 }); fitLines(); }
+        if (act === "defaults") {
           const baseChanged = settings.basemap !== DEFAULTS.basemap;
           Object.assign(settings, DEFAULTS); save(); sync();
           ready.then(() => (baseChanged ? setBasemap(settings.basemap) : applyAll(false)));
@@ -492,8 +481,8 @@
       return el;
     }
     function styleTrainEl(el, t) {
-      const rot = t.bearing == null ? null : `${t.bearing}deg`;
-      el.innerHTML = `<div class="train-dot${t.live ? "" : " est"}${t.delay >= 360 ? " late" : ""}" style="--c:${cssColor(t.color)}">${rot ? `<span class="arrow" style="--rot:${rot}"></span>` : ""}</div>`;
+      const arrow = t.bearing == null ? "" : `<span class="arrow" style="--rot:${t.bearing}deg"></span>`;
+      el.innerHTML = `<div class="train-dot${t.live ? "" : " est"}${t.delay >= 360 ? " late" : ""}" style="--c:${cssColor(t.color)}">${arrow}</div>`;
     }
 
     // ---- one line in focus (Map tab chips / tapping a line) -------------------
@@ -516,20 +505,22 @@
       lineFocus = rid || null;
       ready.then(() => {
         applyLineFocus();
-        if (opts.fit !== false) {
-          const b = lineFocus ? lineBounds(lineFocus) : null;
-          const pad = opts.padding || { top: 150, bottom: 170, left: 40, right: 40 };
-          if (b) map.fitBounds(b, { padding: pad, maxZoom: 12, duration: 950, easing: (t) => 1 - Math.pow(1 - t, 4) });
-          else if (!lineFocus) fitLines();
-        }
+        if (opts.fit === false) return;
+        const b = lineFocus && lineBounds(lineFocus);
+        if (b) map.fitBounds(b, { padding: { top: 150, bottom: 170, left: 40, right: 40 }, maxZoom: 12, duration: 950, easing: (t) => 1 - Math.pow(1 - t, 4) });
+        else if (!lineFocus) fitLines();
       });
-      if (onLineFocus && !opts.silent) onLineFocus(lineFocus);
+      onLineFocus(lineFocus);
     }
+    // A click on a marker or popup also reaches the map underneath: not a tap on the map.
+    const onMarker = (e) => {
+      const target = e.originalEvent && e.originalEvent.target;
+      return !!(target && target.closest && target.closest(".maplibregl-marker, .maplibregl-popup"));
+    };
     map.on("mouseenter", "lines-hit", () => { map.getCanvas().style.cursor = "pointer"; });
     map.on("mouseleave", "lines-hit", () => { map.getCanvas().style.cursor = ""; });
     map.on("click", "lines-hit", (e) => {
-      const target = e.originalEvent && e.originalEvent.target;
-      if (target && target.closest && target.closest(".maplibregl-marker, .maplibregl-popup")) return;
+      if (onMarker(e)) return;
       if (map.queryRenderedFeatures(e.point, { layers: ["stations"] }).length) return;  // a station tap wins
       const rid = e.features[0] && e.features[0].properties.route_id;
       if (rid && rid !== lineFocus) setLineFocus(rid, { fit: false });
@@ -556,11 +547,11 @@
       selected = t ? { id: t.id, tripId: t.trip_id, routeId: t.route_id } : null;
       markSelected();
       ready.then(applyLineHighlight);
-      if (notify && onTrainSelect) onTrainSelect(t || null);
+      if (notify) onTrainSelect(t);
     }
     // Select a train by trip (from the board). Returns false if it isn't on the map.
     function selectTrip(tripId, routeId) {
-      const t = lastTrains && lastTrains.trains.find((x) => x.trip_id === tripId);
+      const t = trainByTrip(tripId);
       if (!t) {
         // Not running yet: just highlight its line.
         selected = routeId ? { id: null, tripId, routeId } : null;
@@ -577,13 +568,11 @@
       return true;
     }
     function clearSelection(notify) {
-      if (!selected) return;
-      setSelected(null, notify);
+      if (selected) setSelected(null, notify);
     }
     // Tapping empty map clears the selection (not taps on markers or stations).
     map.on("click", (e) => {
-      const target = e.originalEvent && e.originalEvent.target;
-      if (target && target.closest && target.closest(".maplibregl-marker, .maplibregl-popup")) return;
+      if (onMarker(e)) return;
       if (map.getLayer("stations") && map.queryRenderedFeatures(e.point, { layers: ["stations"] }).length) return;
       clearSelection(true);
     });
@@ -603,11 +592,11 @@
           const el = trainEl(t);
           const id = t.id;
           popup.on("open", () => {
-            const cur = lastTrains && lastTrains.trains.find((x) => x.id === id);
+            const cur = trainById(id);
             if (cur) popup.setHTML(popupHtml(cur));
           });
           el.addEventListener("click", () => {
-            const cur = lastTrains && lastTrains.trains.find((x) => x.id === id);
+            const cur = trainById(id);
             if (cur) setSelected(cur, true);
           });
           popup.on("close", () => { if (selected && selected.id === id) clearSelection(true); });
@@ -625,7 +614,7 @@
       }
       // A train picked on the board before it started shows up once it's running.
       if (selected && !selected.id && selected.tripId) {
-        const t = data.trains.find((x) => x.trip_id === selected.tripId);
+        const t = trainByTrip(selected.tripId);
         if (t) selected.id = t.id;
       }
       markSelected();
@@ -651,12 +640,9 @@
       el.className = `place-marker place-${kind}`;
       el.setAttribute("role", "button");
       el.setAttribute("aria-label", `${label}: ${name}`);
-      if (kind === "current") {
-        el.innerHTML = '<span class="place-ring"></span>';
-      } else {
-        el.innerHTML = `<span class="place-pin"><svg viewBox="0 0 24 24" aria-hidden="true">${kind === "home" ? HOUSE : CASE}</svg></span>`
-          + `<span class="place-label"><b>${label}</b> ${name.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))}</span>`;
-      }
+      if (kind === "current") { el.innerHTML = '<span class="place-ring"></span>'; return el; }
+      el.innerHTML = `<span class="place-pin"><svg viewBox="0 0 24 24" aria-hidden="true">${kind === "home" ? HOUSE : CASE}</svg></span><span class="place-label"><b>${label}</b></span>`;
+      el.lastChild.append(` ${name}`);
       return el;
     }
 
@@ -667,15 +653,10 @@
         const p = next[kind];
         // The ring only marks a station that isn't already shown as home/work.
         const hidden = !p || (kind === "current" && [next.home, next.work].some((q) => q && q.id === p.id));
-        const prev = places[kind];
-        if (hidden) {
-          if (placeMarkers[kind]) { placeMarkers[kind].remove(); delete placeMarkers[kind]; }
-          continue;
-        }
-        if (placeMarkers[kind] && prev && prev.id === p.id) continue;
-        if (placeMarkers[kind]) placeMarkers[kind].remove();
-        const label = kind === "home" ? "Home" : kind === "work" ? "Work" : "";
-        const el = placeEl(kind, label, p.name);
+        if (!hidden && placeMarkers[kind] && places[kind] && places[kind].id === p.id) continue;
+        if (placeMarkers[kind]) { placeMarkers[kind].remove(); delete placeMarkers[kind]; }
+        if (hidden) continue;
+        const el = placeEl(kind, { home: "Home", work: "Work", current: "" }[kind], p.name);
         el.addEventListener("click", (e) => { e.stopPropagation(); onStationClick(p.id); });
         placeMarkers[kind] = new maplibregl.Marker({
           element: el, anchor: kind === "current" ? "center" : "bottom", pitchAlignment: "viewport", rotationAlignment: "viewport",
@@ -691,20 +672,14 @@
     function overlayInsets() {
       const box = map.getContainer().getBoundingClientRect();
       const wrap = map.getContainer().parentElement;
-      let top = 0, bottom = 0;
-      if (box.height) {
-        for (const el of wrap.querySelectorAll(".map-head, .map-clear")) {
-          if (el.hidden || !el.offsetParent) continue;
-          const r = el.getBoundingClientRect();
-          if (r.height && r.top < box.top + box.height / 2) top = Math.max(top, r.bottom - box.top);
-        }
-        for (const el of wrap.querySelectorAll(".map-note, .line-card")) {
-          if (el.hidden || !el.offsetParent) continue;
-          const r = el.getBoundingClientRect();
-          if (r.height && r.bottom > box.top + box.height / 2) bottom = Math.max(bottom, box.bottom - r.top);
-        }
-      }
-      return { top, bottom };
+      const rects = (sel) => [...wrap.querySelectorAll(sel)].filter((el) => !el.hidden && el.offsetParent)
+        .map((el) => el.getBoundingClientRect()).filter((r) => r.height);
+      if (!box.height) return { top: 0, bottom: 0 };
+      const middle = box.top + box.height / 2;
+      return {
+        top: Math.max(0, ...rects(".map-head, .map-clear").filter((r) => r.top < middle).map((r) => r.bottom - box.top)),
+        bottom: Math.max(0, ...rects(".map-note, .line-card").filter((r) => r.bottom > middle).map((r) => box.bottom - r.top)),
+      };
     }
 
     // The camera right after the last commute fit. While it hasn't moved since, the map is
@@ -743,23 +718,20 @@
       } else framedCam = camKey();
       return true;
     }
-    // Fit the commute again if the map is still framed on it (e.g. a panel over the map came or went).
+    // Fit the commute again if the map is still framed on it: after a resize, or when a panel
+    // over the map comes or goes and changes the clear area.
     function keepFramed() {
       if (framedCam && (framedCam === "pending" || framedCam === camKey())) fitPlaces(false);
     }
     map.on("resize", keepFramed);
-    // A panel over the map appearing or going away (the "Trains to …" chip, the note at the
-    // bottom) changes the clear area: keep the commute framed inside it.
-    {
-      let queued = false;
-      const panels = new MutationObserver(() => {
-        if (queued) return;
-        queued = true;
-        requestAnimationFrame(() => { queued = false; keepFramed(); });
-      });
-      for (const el of map.getContainer().parentElement.querySelectorAll(".map-head, .map-clear, .map-note, .line-card")) {
-        panels.observe(el, { attributes: true, attributeFilter: ["hidden"] });
-      }
+    let queued = false;
+    const panels = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; keepFramed(); });
+    });
+    for (const el of map.getContainer().parentElement.querySelectorAll(".map-head, .map-clear, .map-note, .line-card")) {
+      panels.observe(el, { attributes: true, attributeFilter: ["hidden"] });
     }
 
     // Map button: jump back to your commute.
@@ -780,7 +752,6 @@
     map.addControl(commuteCtl, "top-left");
 
     return {
-      map,
       setLines,
       setStations,
       updateTrains,
@@ -795,7 +766,6 @@
       get selectedTrip() { return selected && selected.tripId; },
       setPlaces,
       fitPlaces,
-      keepFramed,
       flyTo(lat, lon) { map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 12.5), duration: 800 }); },
       onThemeChange() {
         ready.then(() => {
@@ -845,10 +815,8 @@
    * replayed on the new map; the rest do nothing. opts.onCreate runs once it exists.
    * Nothing happens until observe() (or start()) is called. */
   function lazyMap(opts) {
-    let real = null, starting = null, lastTrains = null, io = null;
+    let real = null, starting = null, io = null;
     const pending = new Map();  // kind -> [method, args]
-    const keep = (kind, method, args) => pending.set(kind, [method, args]);
-    const pend = (kind) => pending.get(kind);
 
     function start() {
       if (real || starting) return starting || Promise.resolve();
@@ -857,13 +825,13 @@
         real = createMap(opts);
         // What the map shows first, then where it looks.
         for (const kind of ["status", "lines", "stations", "places", "trains", "camera", "focus"]) {
-          const p = pend(kind);
+          const p = pending.get(kind);
           if (p) { pending.delete(kind); await real[p[0]](...p[1]); }
         }
         // Calls made while the map was being set up went straight to it.
-        const sel = pend("select");
+        const sel = pending.get("select");
         pending.clear();
-        if (opts.onCreate) await opts.onCreate();
+        await opts.onCreate();
         if (sel && !real.selectedTrip) real.selectTrip(...sel[1]);
       }).catch((e) => { starting = null; console.warn(e); });
       return starting;
@@ -880,41 +848,41 @@
       requestAnimationFrame(() => io.observe(opts.container));
     }
 
+    // The first argument of the call kept for a kind.
+    const kept = (kind) => (pending.has(kind) ? pending.get(kind)[1][0] : null);
     const call = (method, kind, ret) => (...args) => {
       if (real) return real[method](...args);
-      keep(kind, method, args);
+      pending.set(kind, [method, args]);
       return ret;
     };
-    const noop = (method) => (...args) => (real ? real[method](...args) : undefined);
+    const ifMade = (method) => (...args) => (real ? real[method](...args) : undefined);
     return {
       start,
       observe,
       get created() { return !!real; },
-      get map() { return real && real.map; },
       setMapStatus: call("setMapStatus", "status"),
       setLines: call("setLines", "lines", Promise.resolve()),
       setStations: call("setStations", "stations", Promise.resolve()),
       setPlaces: call("setPlaces", "places", Promise.resolve()),
-      updateTrains(data) { if (real) return real.updateTrains(data); lastTrains = data; keep("trains", "updateTrains", [data]); },
+      updateTrains: call("updateTrains", "trains"),
       fitPlaces: call("fitPlaces", "camera", true),
       fitLines: call("fitLines", "camera"),
       flyTo: call("flyTo", "camera"),
       selectTrip: call("selectTrip", "select", true),
-      clearSelection(notify) { if (real) return real.clearSelection(notify); pending.delete("select"); },
+      clearSelection(notify) { if (real) real.clearSelection(notify); else pending.delete("select"); },
       setLineFocus(rid, o) {
-        if (real) return real.setLineFocus(rid, o);
-        if (rid) keep("focus", "setLineFocus", [rid, o]); else pending.delete("focus");
+        if (real) real.setLineFocus(rid, o);
+        else if (rid) pending.set("focus", ["setLineFocus", [rid, o]]);
+        else pending.delete("focus");
       },
-      get lineFocus() { return real ? real.lineFocus : (pend("focus") ? pend("focus")[1][0] : null); },
-      get selectedTrip() { return real ? real.selectedTrip : (pend("select") ? pend("select")[1][0] : null); },
-      get lastTrains() { return real ? real.lastTrains : lastTrains; },
-      resize: noop("resize"),
-      keepFramed: noop("keepFramed"),
-      closePopups: noop("closePopups"),
-      refreshPopups: noop("refreshPopups"),
-      onThemeChange: noop("onThemeChange"),
+      get lineFocus() { return real ? real.lineFocus : kept("focus"); },
+      get lastTrains() { return real ? real.lastTrains : kept("trains"); },
+      resize: ifMade("resize"),
+      closePopups: ifMade("closePopups"),
+      refreshPopups: ifMade("refreshPopups"),
+      onThemeChange: ifMade("onThemeChange"),
     };
   }
 
-  window.MetraMap = { create: createMap, lazy: lazyMap };
+  window.MetraMap = { lazy: lazyMap };
 })();

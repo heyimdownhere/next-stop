@@ -19,7 +19,6 @@ from app import cta as cta_mod
 from app.config import Settings
 from app.cta import TZ, CtaTracker, group_key, parse_cta_zip, route_id
 from app.cta_api import make_router
-from app.main import _commute_leg
 from app.user_settings import UserSettings
 
 MON_0755 = datetime(2026, 11, 9, 7, 55, tzinfo=TZ).timestamp()   # a Monday
@@ -353,7 +352,7 @@ def api(tmp_path, schedule):
     settings = Settings(api_token=None, config_dir=tmp_path, static_url="", published_url="", realtime_base="",
                         realtime_interval=30, static_check_interval=300, port=8080)
     app = FastAPI()
-    app.include_router(make_router(t, UserSettings(tmp_path / "cta-settings.json"), settings, _commute_leg))
+    app.include_router(make_router(t, UserSettings(tmp_path / "cta-settings.json"), settings), prefix="/api/cta")
     return TestClient(app), tmp_path
 
 
@@ -410,41 +409,41 @@ def recorder(tmp_path, schedule):
 
 def test_a_train_leaving_a_station_is_recorded_with_its_gap(recorder):
     t = recorder
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40100", _at(8, 0), False)), _at(7, 59))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40100", _at(8, 0), False)), _at(7, 59))
     assert a == []
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), False)), _at(8, 1))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), False)), _at(8, 1))
     assert len(a) == 1
     sd, station, gk, run, when, gap, sched_gap, delayed, tracked = a[0]
     assert (sd, station, gk, run, when) == ("2026-11-09", "40100", "G:5", "605", int(_at(8, 0)))
     assert gap is None and sched_gap == 240 and tracked == 1     # first train seen; scheduled every 4 min
     # The Cottage Grove train 4 minutes later is in the same group: gap 4 min, not a long wait.
-    t.observe(_pos(("g", "006", "5", "Cottage Grove", "40100", _at(8, 4), False)), _at(8, 3))
-    a, _ = t.observe(_pos(("g", "006", "5", "Cottage Grove", "40200", _at(8, 9), False)), _at(8, 5))
+    t.recorder.observe(_pos(("g", "006", "5", "Cottage Grove", "40100", _at(8, 4), False)), _at(8, 3))
+    a, _ = t.recorder.observe(_pos(("g", "006", "5", "Cottage Grove", "40200", _at(8, 9), False)), _at(8, 5))
     assert a[0][5] == 240 and not is_long_wait(a[0][5], a[0][6])
     # A train 26 minutes after that is a long wait.
-    t.observe(_pos(("g", "607", "5", "Ashland/63rd", "40100", _at(8, 30), False)), _at(8, 29))
-    a, _ = t.observe(_pos(("g", "607", "5", "Ashland/63rd", "40200", _at(8, 35), False)), _at(8, 31))
+    t.recorder.observe(_pos(("g", "607", "5", "Ashland/63rd", "40100", _at(8, 30), False)), _at(8, 29))
+    a, _ = t.recorder.observe(_pos(("g", "607", "5", "Ashland/63rd", "40200", _at(8, 35), False)), _at(8, 31))
     assert a[0][5] == 26 * 60 and is_long_wait(a[0][5], a[0][6])
 
 
 def test_stations_passed_between_two_checks_are_filled_in(recorder):
     t = recorder
-    t.observe(_pos(("brn", "404", "1", "Kimball", "40100", _at(8, 0), False)), _at(7, 59, 30))
-    a, _ = t.observe(_pos(("brn", "404", "1", "Kimball", "40500", _at(8, 15), False)), _at(8, 0, 30))
+    t.recorder.observe(_pos(("brn", "404", "1", "Kimball", "40100", _at(8, 0), False)), _at(7, 59, 30))
+    a, _ = t.recorder.observe(_pos(("brn", "404", "1", "Kimball", "40500", _at(8, 15), False)), _at(8, 0, 30))
     assert [(r[1], r[8]) for r in a] == [("40100", 1), ("40700", 0)]   # Merchandise Mart skipped over
     assert a[0][4] < a[1][4] <= _at(8, 0, 30)
 
 
 def test_delays_are_one_entry_that_grows(recorder):
     t = recorder
-    _, d1 = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), True)), _at(8, 2))
-    _, d2 = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 9), True)), _at(8, 6))
+    _, d1 = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 5), True)), _at(8, 2))
+    _, d2 = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40200", _at(8, 9), True)), _at(8, 6))
     t.history.record_delays(d1)
     t.history.record_delays(d2)
     rows = t.history.delays(3650)
     assert len(rows) == 1 and rows[0]["ended"] - rows[0]["started"] == 240 and rows[0]["gkey"] == "G:5"
     # The departure after a delay is marked delayed.
-    a, _ = t.observe(_pos(("g", "605", "5", "Ashland/63rd", "40300", _at(8, 20), False)), _at(8, 10))
+    a, _ = t.recorder.observe(_pos(("g", "605", "5", "Ashland/63rd", "40300", _at(8, 20), False)), _at(8, 10))
     assert a[0][1] == "40200" and a[0][7] == 1
 
 
@@ -455,7 +454,7 @@ def test_record_once_stores_rows(recorder):
     t._client = httpx.AsyncClient(transport=httpx.MockTransport(
         lambda r: httpx.Response(200, json={"ctatt": {"errCd": "0", **bodies.pop(0)}})))
     run(t.record_once(now=_at(7, 59)))
-    t._cache.clear()
+    t.live.cache.clear()
     assert run(t.record_once(now=_at(8, 1))) == (1, 0)
     assert t.history.run_today("2026-11-09", "605")[0]["station"] == "40100"
 
@@ -468,16 +467,15 @@ def test_stats_need_five_days_then_show_on_time_share(recorder, monkeypatch):
         rows += [(f"2026-11-0{day}", "40100", "G:5", f"r{day}a", int(base), 240, 240, 0, 1),
                  (f"2026-11-0{day}", "40100", "G:5", f"r{day}b", int(base + 1500), 1500, 240, 1 if day == 6 else 0, 1)]
     h.record_arrivals(rows[:8])
-    hour = lambda ts: datetime.fromtimestamp(ts, TZ).hour  # noqa: E731
-    assert h.group_stats("40100", "G:5", 8, "weekday", now=_at(9, 0), hour_fn=hour) is None   # 4 days
+    assert "G:5" not in h.board_stats("40100", 8, "weekday", now=_at(9, 0))  # 4 days
     h.record_arrivals(rows[8:])
-    s = h.group_stats("40100", "G:5", 8, "weekday", now=_at(9, 0), hour_fn=hour)
+    s = h.board_stats("40100", 8, "weekday", now=_at(9, 0))["G:5"]
     assert s["days"] == 5 and s["on_time_pct"] == 50 and s["long_waits"] == 5
     assert s["longest_wait_min"] == 25 and s["sched_gap_min"] == 4.0 and s["delayed_trains"] == 1
-    assert h.group_stats("40100", "G:5", 8, "saturday", now=_at(9, 0), hour_fn=hour) is None
+    assert h.board_stats("40100", 8, "saturday", now=_at(9, 0)) == {}
     # The board shows it for that group.
     recorder._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=LIVE)))
-    monkeypatch.setattr(cta_mod, "_hour", lambda ts: 8)
+    monkeypatch.setattr(cta_mod, "local_hour", lambda ts: 8)
     d = run(recorder.arrivals("40100", now=_at(9, 0)))
     g = {x["key"]: x for x in d["groups"]}
     assert g["G:5"]["history"]["on_time_pct"] == 50 and g["Brn:Kimball"]["history"] is None

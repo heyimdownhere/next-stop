@@ -1,8 +1,9 @@
 """Home/work settings shared by every transit system: what a client may send,
-checking it, and which leg of the commute to show right now."""
+checking and saving it, and which leg of the commute to show right now."""
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, tzinfo
 from typing import Callable
@@ -11,6 +12,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import parse_switch_time, parse_work_days
+from .user_settings import UserSettings
+
+log = logging.getLogger(__name__)
 
 STATION_KEYS = ("home_station", "home_dest", "work_station")
 
@@ -40,24 +44,34 @@ def clean_changes(body: SettingsChange, is_station: Callable[[str], bool], what:
                 raise HTTPException(400, f"Unknown {what} for {key}: {value!r}")
             out[key] = value
     if "switch_time" in sent:
-        if body.switch_time in (None, ""):
-            out["switch_time"] = None
-        else:
-            parsed = parse_switch_time(body.switch_time)
-            if parsed is None:
-                raise HTTPException(400, "switch_time must be a time like 12:00")
-            out["switch_time"] = parsed
+        out["switch_time"] = parse_switch_time(body.switch_time)
+        if body.switch_time and out["switch_time"] is None:
+            raise HTTPException(400, "switch_time must be a time like 12:00")
     if "work_days" in sent:
-        if body.work_days is None:
-            out["work_days"] = None
-        else:
-            if isinstance(body.work_days, str) and len(body.work_days) > 60:
-                raise HTTPException(400, "work_days is too long")
-            days = parse_work_days(body.work_days)
-            if days is None:
-                raise HTTPException(400, "work_days must be weekdays like [0,1,2,3,4] (Monday = 0) or 'mon-fri'")
-            out["work_days"] = list(days)
+        if isinstance(body.work_days, str) and len(body.work_days) > 60:
+            raise HTTPException(400, "work_days is too long")
+        days = parse_work_days(body.work_days)
+        if body.work_days is not None and days is None:
+            raise HTTPException(400, "work_days must be weekdays like [0,1,2,3,4] (Monday = 0) or 'mon-fri'")
+        out["work_days"] = None if days is None else list(days)
     return out
+
+
+def save_changes(store: UserSettings, changes: dict, resolve: Callable[[dict], dict],
+                 name: Callable[[str], str], what: str = "settings") -> None:
+    """Save checked changes. Home and work can't be the same station: `resolve` turns
+    what would be saved into the home and work in effect, before anything is written."""
+    def check(saved: dict) -> None:
+        p = resolve(saved)
+        if p["home_station"] and p["home_station"] == p["work_station"]:
+            raise HTTPException(400, f"Home and work can't both be {name(p['home_station'])}. "
+                                     "Pick a different station for one of them.")
+
+    try:
+        store.update(changes, check)
+    except OSError as exc:
+        log.warning("Could not save %s: %s", what, exc)
+        raise HTTPException(500, f"Could not save {what} ({exc.__class__.__name__}). Check that /config is writable.")
 
 
 def commute_leg(p: dict, now: float | None = None, tz: tzinfo | None = None) -> dict | None:

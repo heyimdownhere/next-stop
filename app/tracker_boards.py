@@ -4,13 +4,12 @@ and the plain JSON for Home Assistant."""
 from __future__ import annotations
 
 import logging
-import re
 import time
 from bisect import bisect_left
 from datetime import date, datetime, timedelta
 
 from . import realtime as rtp
-from .history import day_type
+from .history import day_type, train_number
 from .static_gtfs import S_ARR, S_DEP, S_SEQ, S_STOP, T_ROUTE, T_SERVICE, T_SHORT_NAME
 from .tracker_helpers import (
     BOARD_HISTORY_DAYS, BOARD_HISTORY_MIN_OBS, DEPARTURE_LOOKBACK_SECONDS, SameStation, WrongDirection, _status, is_schedule_change,
@@ -39,38 +38,29 @@ def _first_stopping(rows: list[dict], limit: int) -> list[dict]:
 
 
 class BoardQueries(MapQueries):
-    def _iter_departures(self, stop_ids: list[str], now: float, horizon: float = FULL_HORIZON,
-                         until: float | None = None, include_skipped: bool = False):
-        """Yield (trip_id, stop_id, seq, base, sched, effective, pred) for departures
-        scheduled from DEPARTURE_LOOKBACK_SECONDS ago up to `horizon` seconds ahead
-        (and before `until`). Trains Metra says will skip the stop are left out
-        unless `include_skipped` (then pred["skipped"] is true)."""
+    def _iter_calls(self, index: dict[str, list[tuple[int, str, int]]], stop_ids: list[str], now: float,
+                    horizon: float = FULL_HORIZON, until: float | None = None, include_skipped: bool = False):
+        """Yield (trip_id, stop_id, seq, base, sched, effective, pred) for the calls in
+        `index` (stop -> sorted [(time, trip, seq)]) scheduled from
+        DEPARTURE_LOOKBACK_SECONDS ago up to `horizon` seconds ahead and before `until`.
+        Trains Metra says will skip the stop are left out unless `include_skipped`
+        (then pred["skipped"] is true)."""
         s = self.static
-        lookback = DEPARTURE_LOOKBACK_SECONDS  # catch very late trains
         seen: set[tuple[str, date]] = set()
         for d in s.candidate_service_dates(now):
             base = s.service_day_start(d)
             services = s.active_services(d)
-            lo = now - base - lookback
-            hi = now - base + horizon
-            if until is not None:
-                hi = min(hi, until - base)
+            lo = now - base - DEPARTURE_LOOKBACK_SECONDS  # catch very late trains
             for stop_id in stop_ids:
-                deps = s.stop_departures.get(stop_id, [])
-                i = bisect_left(deps, (int(lo), "", 0))
-                for dep, trip_id, seq in deps[i:]:
-                    if dep > hi:
+                calls = index.get(stop_id, [])
+                for secs, trip_id, seq in calls[bisect_left(calls, (int(lo), "", 0)):]:
+                    sched = base + secs
+                    if sched > now + horizon or (until is not None and sched >= until):
                         break
-                    trip = s.trips[trip_id]
-                    if trip[T_SERVICE] not in services or (trip_id, d) in seen:
+                    if s.trips[trip_id][T_SERVICE] not in services or (trip_id, d) in seen:
                         continue
                     seen.add((trip_id, d))
-                    sched = base + dep
-                    pred = None
-                    if self.realtime_live and self._rt_matches_date(trip_id, d):
-                        pred = self._predict(trip_id, seq, base)
-                    if pred is None and self._gps:
-                        pred = self._gps_pred(trip_id, d, seq, sched, now)
+                    pred = self._expected(trip_id, d, seq, base, sched, now)
                     if pred and pred["skipped"] and not include_skipped:
                         continue
                     effective = pred["time"] if pred and pred["time"] else sched
@@ -79,10 +69,8 @@ class BoardQueries(MapQueries):
                     yield trip_id, stop_id, seq, base, sched, effective, pred
 
     def _arrival(self, trip_id: str, seq: int, base: float, dest: set[str], pred: dict | None):
-        """(scheduled, estimated) arrival at the first stop in `dest` after `seq`.
-
-        None if the trip doesn't reach `dest` after this stop or skips it.
-        """
+        """(scheduled, estimated) arrival at the first stop in `dest` after `seq`, or
+        None if the trip doesn't get there or skips it."""
         s = self.static
         stop = next((x for x in s.trip_stops[trip_id] if x[S_SEQ] > seq and x[S_STOP] in dest), None)
         if stop is None:
@@ -105,17 +93,15 @@ class BoardQueries(MapQueries):
         return end.timestamp()
 
     def timetable(self, station_id: str, now: float | None = None, to: str | None = None) -> dict:
-        """Every train still to come today from a station (live times where Metra has them).
-
-        Without `to`, trains that end their trip here (e.g. at Ogilvie or Union Station)
-        are included too, as arrivals (`arriving: true`, `origin`, `time` = arrival).
-        """
+        """Every train still to come today from a station. Without `to`, trains that end
+        their trip here (e.g. at Ogilvie) are included too, as arrivals (`arriving: true`,
+        `origin`, `time` = arrival)."""
         now = time.time() if now is None else now
         until = self.day_end(now)
         out = self.departures(station_id, limit=500, now=now, to=to, until=until)
-        if not to and self.static:
+        if not to:
             out["departures"] = sorted(
-                out["departures"] + self._terminal_arrivals(self._station_stops(station_id), now, until),
+                out["departures"] + self._terminal_arrivals(self.station_stops(station_id), now, until),
                 key=lambda r: r["time"],
             )
         out["until"] = until
@@ -137,44 +123,19 @@ class BoardQueries(MapQueries):
     def _terminal_arrivals(self, stop_ids: list[str], now: float, until: float) -> list[dict]:
         """Trains still to arrive today at the end of their trip at one of these stops."""
         s = self.static
-        idx = self._terminal_index()
-        rows, seen = [], set()
-        for d in s.candidate_service_dates(now):
-            base = s.service_day_start(d)
-            services = s.active_services(d)
-            lo = now - base - DEPARTURE_LOOKBACK_SECONDS
-            for stop_id in stop_ids:
-                arrs = idx.get(stop_id, [])
-                for arr, trip_id, seq in arrs[bisect_left(arrs, (int(lo), "", 0)):]:
-                    sched = base + arr
-                    if sched >= until:
-                        break
-                    trip = s.trips[trip_id]
-                    if trip[T_SERVICE] not in services or (trip_id, d) in seen:
-                        continue
-                    seen.add((trip_id, d))
-                    pred = None
-                    if self.realtime_live and self._rt_matches_date(trip_id, d):
-                        pred = self._predict(trip_id, seq, base)
-                    if pred is None and self._gps:
-                        pred = self._gps_pred(trip_id, d, seq, sched, now)
-                    if pred and pred["skipped"]:
-                        continue
-                    effective = pred["time"] if pred and pred["time"] else sched
-                    if effective < now - 30:
-                        continue
-                    sts = s.trip_stops[trip_id]
-                    row = self._row(trip_id, stop_id, sched, effective, pred, base)
-                    first = sts[0]
-                    row.update({
-                        "arriving": True,
-                        "direction": self._direction(first[S_STOP], stop_id),
-                        "origin": s.stop_name(first[S_STOP]),
-                        "origin_time": base + first[S_DEP] if first[S_DEP] is not None else None,
-                        "final_arrival": None,
-                        "history": None,
-                    })
-                    rows.append(row)
+        rows = []
+        for trip_id, stop_id, _, base, sched, effective, pred in self._iter_calls(
+                self._terminal_index(), stop_ids, now, until=until):
+            first = s.trip_stops[trip_id][0]
+            rows.append({
+                **self._row(trip_id, stop_id, sched, effective, pred, base),
+                "arriving": True,
+                "direction": self._direction(first[S_STOP], stop_id),
+                "origin": s.stop_name(first[S_STOP]),
+                "origin_time": base + first[S_DEP] if first[S_DEP] is not None else None,
+                "final_arrival": None,
+                "history": None,
+            })
         return rows
 
     def departures(
@@ -193,21 +154,13 @@ class BoardQueries(MapQueries):
         scheduled time). They don't count toward `limit`: only ones due before the
         last train that does stop are kept.
         """
-        s = self.static
-        if not s:
-            return {"station": None, "departures": []}
         now = time.time() if now is None else now
-        stop_ids = self._station_stops(station_id)
-        dest = None
-        if to:
-            dest = set(s.station_children.get(to) or ([to] if to in s.stops else []))
-            if not dest:
-                raise KeyError(to)
+        stop_ids = self.station_stops(station_id)
+        dest = self._arrival_stops(to) if to else None
 
-        # Most boards want the next few trains: look a few hours ahead first, and
-        # only look further (up to 36 h, for late at night or a rarely served stop)
-        # if that didn't find enough, or if the last train found leaves so close to
-        # the end of the window that a train just after it could be running early.
+        # Most boards want the next few trains: look a few hours ahead first, and only
+        # further if that didn't find enough, or if the last train found leaves so close
+        # to the end of the window that one just after it could be running early.
         def stopping(cs: list[tuple]) -> list[tuple]:
             return [c for c in cs if not (c[5] and c[5]["skipped"])]
 
@@ -231,7 +184,7 @@ class BoardQueries(MapQueries):
 
         rows = []
         stats = self._board_history(stop_ids)
-        station_name = self.station_label(station_id) if station_id in s.stops else station_id
+        station_name = self.station_label(station_id)
         for effective, trip_id, stop_id, base, sched, pred, arrival in candidates:
             row = self._row(trip_id, stop_id, sched, effective, pred, base)
             if pred and pred["skipped"]:
@@ -247,11 +200,9 @@ class BoardQueries(MapQueries):
                 and (not route or r["route_id"] == route)
             )
         rows.sort(key=lambda r: r["time"])
-        station = s.stops.get(station_id)
-        dest_stop = s.stops.get(to) if to else None
         return {
-            "station": {"id": station_id, "name": self.station_label(station_id) if station else station_id},
-            "to": {"id": to, "name": self.station_label(to) if dest_stop else to} if to else None,
+            "station": {"id": station_id, "name": station_name},
+            "to": {"id": to, "name": self.station_label(to)} if to else None,
             "direction": direction,
             "route": route,
             "departures": _first_stopping(rows, limit) if include_skipped else rows[:limit],
@@ -268,10 +219,8 @@ class BoardQueries(MapQueries):
         built later, for the trains returned."""
         s = self.static
         candidates = []
-        for trip_id, stop_id, seq, base, sched, effective, pred in self._iter_departures(
-                stop_ids, now, horizon, until, include_skipped):
-            if until is not None and sched >= until:
-                continue
+        for trip_id, stop_id, seq, base, sched, effective, pred in self._iter_calls(
+                s.stop_departures, stop_ids, now, horizon, until, include_skipped):
             if route and s.trips[trip_id][T_ROUTE] != route:
                 continue
             if direction:
@@ -291,21 +240,17 @@ class BoardQueries(MapQueries):
     def _board_history(self, stop_ids: list[str]) -> dict:
         if not self.history.available:
             return {}
-        tz = self.static.tz
         try:
-            return self.history.departure_stats(
-                stop_ids, BOARD_HISTORY_DAYS, hhmm_in(tz)
-            )
+            return self.history.departure_stats(stop_ids, BOARD_HISTORY_DAYS, hhmm_in(self.static.tz))
         except Exception:
             log.exception("Reading departure history failed")
             return {}
 
     def _history_for(self, stats: dict, row: dict, base: float) -> dict | None:
         """This train's record at this station on the same kind of day, if seen enough."""
-        if not stats or not row.get("scheduled"):
+        if not stats:
             return None
-        tz = self.static.tz
-        hhmm = hhmm_in(tz)(row["scheduled"])
+        hhmm = hhmm_in(self.static.tz)(row["scheduled"])
         service_date = self.static.local_date(base + 12 * 3600).isoformat()
         h = stats.get((row["route_id"], hhmm, row["destination"], day_type(service_date)))
         if not h or h["observations"] < BOARD_HISTORY_MIN_OBS:
@@ -326,8 +271,7 @@ class BoardQueries(MapQueries):
             "status": status,
             "delay_min": delay_min,
             "live": r["live"],
-            # Where the time comes from, as the board's badge: Metra's own prediction,
-            # a delay worked out from the train's GPS position, or the timetable.
+            # As the board's badge: Metra's prediction, a GPS estimate, or the timetable.
             "source": "tracking" if r.get("tracking") else "live" if r["live"] else "scheduled",
             "cancelled": r["cancelled"],
             "direction": r.get("direction"),
@@ -359,27 +303,28 @@ class BoardQueries(MapQueries):
             text += f": {r['delay_reason']}"
         return text + ")"
 
+    def _api_board(self, board: dict, now: float, label: str, empty: str) -> tuple[list[dict], dict, dict]:
+        """A board for /api/next and /api/commute: (its trains, the next one that runs
+        or {}, the fields both answers share)."""
+        trains = [self._api_train(r, now) for r in board["departures"]]
+        parts = [self._summary_part(r, t["status"], with_destination=not board["to"])
+                 for r, t in zip(board["departures"], trains)]
+        nxt: dict = next((t for t in trains if not t["cancelled"]), {})
+        return trains, nxt, {
+            "next_departure": nxt.get("departure"),
+            "next_minutes": nxt.get("minutes_until"),
+            "message": f"{label}: " + ", ".join(parts) if parts else f"No upcoming trains {empty}.",
+            "realtime": board["realtime"],
+            "generated_at": self._iso(now),
+        }
+
     def commute(self, from_id: str, to_id: str, limit: int = 3, now: float | None = None) -> dict:
         """Next trains that stop at `from_id` and later at `to_id` (for Home Assistant)."""
         now = time.time() if now is None else now
         board = self.departures(from_id, limit, now=now, to=to_id)
-        trips = [self._api_train(r, now) for r in board["departures"]]
-        parts = [self._summary_part(r, t["status"], with_destination=False)
-                 for r, t in zip(board["departures"], trips)]
-        nxt = next((t for t in trips if not t["cancelled"]), None)
-        from_name, to_name = board["station"]["name"], board["to"]["name"]
-        return {
-            "from": {"id": from_id, "name": from_name},
-            "to": {"id": to_id, "name": to_name},
-            "next_departure": nxt["departure"] if nxt else None,
-            "next_minutes": nxt["minutes_until"] if nxt else None,
-            "next_status": nxt["status"] if nxt else None,
-            "trips": trips,
-            "message": (f"{from_name} \u2192 {to_name}: " + ", ".join(parts)) if parts
-                       else f"No upcoming trains {from_name} \u2192 {to_name}.",
-            "realtime": self.realtime_live,
-            "generated_at": self._iso(now),
-        }
+        label = f"{board['station']['name']} \u2192 {board['to']['name']}"
+        trips, nxt, shared = self._api_board(board, now, label, label)
+        return {"from": board["station"], "to": board["to"], "next_status": nxt.get("status"), "trips": trips, **shared}
 
     def next_trains(self, station: str, direction: str | None = None, limit: int = 5,
                     now: float | None = None, to: str | None = None) -> dict:
@@ -398,79 +343,48 @@ class BoardQueries(MapQueries):
             if direction and trip_dir and direction != trip_dir:
                 raise WrongDirection(trip_dir)
         board = self.departures(station_id, limit, now=now, direction=direction, to=to_id)
-        trains = [self._api_train(r, now) for r in board["departures"]]
-        parts = [self._summary_part(r, t["status"], with_destination=to_id is None)
-                 for r, t in zip(board["departures"], trains)]
-        nxt = next((t for t in trains if not t["cancelled"]), None)
-        name = board["station"]["name"]
-        label = {"inbound": " toward downtown", "outbound": " away from downtown"}.get(direction or "", "")
-        empty = f"No upcoming trains at {name}{label}."
-        if to_id is not None:
-            label = f" \u2192 {board['to']['name']}"
-            empty = f"No upcoming trains {name}{label}."
-        out = {
-            "station": board["station"],
-            "direction": direction or trip_dir or "both",
-            "trains": trains,
-            "next_departure": nxt["departure"] if nxt else None,
-            "next_minutes": nxt["minutes_until"] if nxt else None,
-            "message": (f"{name}{label}: " + ", ".join(parts)) if parts else empty,
-            "realtime": board["realtime"],
-            "generated_at": self._iso(now),
-        }
-        if to_id is not None:
-            out["to"] = {"id": to_id, "name": board["to"]["name"]}
+        label = board["station"]["name"]
+        if board["to"]:
+            label += f" \u2192 {board['to']['name']}"
+        else:
+            label += {"inbound": " toward downtown", "outbound": " away from downtown"}.get(direction or "", "")
+        trains, _, shared = self._api_board(board, now, label, label if board["to"] else f"at {label}")
+        out = {"station": board["station"], "direction": direction or trip_dir or "both", "trains": trains, **shared}
+        if board["to"]:
+            out["to"] = board["to"]
         return out
 
-    def _final_arrival(self, trip_id: str, base: float, pred: dict | None) -> tuple[str | None, float | None, float | None]:
-        """(final stop name, estimated arrival, scheduled arrival) for a trip."""
-        s = self.static
-        sts = s.trip_stops.get(trip_id)
-        if not sts:
-            return None, None, None
-        last = sts[-1]
-        sched = base + last[S_ARR]
-        est = sched
-        if pred and not pred.get("cancelled"):
-            final_pred = self._predict(trip_id, last[S_SEQ], base)
-            if final_pred and final_pred["time"]:
-                est = final_pred["time"]
-            elif pred.get("delay") is not None:
-                est = sched + pred["delay"]
-        return s.stop_name(last[S_STOP]), est, sched
+    def _train_info(self, trip_id: str) -> dict:
+        """What every list says about a train in the schedule."""
+        trip = self.static.trips[trip_id]
+        return {"trip_id": trip_id, "train": trip[T_SHORT_NAME] or self._running_labels.get(trip_id),
+                "route_id": trip[T_ROUTE], **self.route_info(trip[T_ROUTE]),
+                "destination": self.static.trip_destination(trip_id)}
 
-    def _row(
-        self, trip_id: str, stop_id: str, sched: float, effective: float, pred: dict | None,
-        base: float | None = None,
-    ) -> dict:
+    def _row(self, trip_id: str, stop_id: str, sched: float, effective: float, pred: dict | None, base: float) -> dict:
         s = self.static
-        trip = s.trips[trip_id]
-        route = s.routes.get(trip[T_ROUTE], {})
-        final_stop, final_arrival, final_sched = (
-            self._final_arrival(trip_id, base, pred) if base is not None else (None, None, None)
-        )
-        last_stop = s.trip_stops[trip_id][-1][S_STOP] if s.trip_stops.get(trip_id) else None
+        last = s.trip_stops[trip_id][-1]
+        final_sched = base + last[S_ARR]
+        cancelled = bool(pred and pred["cancelled"])
+        delay = pred["delay"] if pred else None
+        final_pred = self._predict(trip_id, last[S_SEQ], base) if pred and not cancelled else None
+        reason = None
+        if cancelled or (delay is not None and delay >= 60):
+            reason = self.delay_reason(trip_id, s.trips[trip_id][T_ROUTE], time.time())
         return {
-            "direction": self._direction(stop_id, last_stop),
-            "final_stop": final_stop,
-            "final_station": self._station_of(last_stop),
-            "final_arrival": final_arrival,
+            **self._train_info(trip_id),
+            "direction": self._direction(stop_id, last[S_STOP]),
+            "final_stop": s.stop_name(last[S_STOP]),
+            "final_station": self._station_of(last[S_STOP]),
+            "final_arrival": final_pred["time"] if final_pred and final_pred["time"] else final_sched + (delay or 0),
             "final_arrival_scheduled": final_sched,
-            "trip_id": trip_id,
-            "train": trip[T_SHORT_NAME] or self._running_labels.get(trip_id),
-            "route_id": trip[T_ROUTE],
-            "route_name": route.get("long_name", trip[T_ROUTE]),
-            "route_short": route.get("short_name", trip[T_ROUTE]),
-            "color": route.get("color", "#888888"),
-            "text_color": route.get("text_color", "#FFFFFF"),
-            "destination": s.trip_destination(trip_id),
             "scheduled": sched,
             "time": effective,
-            "delay": (pred or {}).get("delay"),
-            "live": bool(pred and pred["time"] and not pred.get("gps")),
-            "tracking": bool(pred and pred.get("gps")),
-            "cancelled": bool(pred and pred["cancelled"]),
-            "delay_reason": self._row_reason(trip_id, trip[T_ROUTE], pred),
+            "delay": delay,
+            "live": bool(pred and pred["time"] and not pred["gps"]),
+            "tracking": bool(pred and pred["gps"]),
+            "cancelled": cancelled,
+            "delay_reason": reason,
             "added": False,
             "skipped": False,
             "schedule_change": self.schedule_note(trip_id, time.time()),
@@ -483,18 +397,10 @@ class BoardQueries(MapQueries):
                 return a.header or a.description[:140] or "Schedule change"
         return None
 
-    def _row_reason(self, trip_id: str | None, route_id: str | None, pred: dict | None) -> str | None:
-        if not pred:
-            return None
-        late = pred.get("delay") is not None and pred["delay"] >= 60
-        if not (late or pred.get("cancelled")):
-            return None
-        return self.delay_reason(trip_id, route_id, time.time())
-
     def _added_departures(self, stop_ids: set[str], now: float) -> list[dict]:
         """Trips present only in realtime (e.g. ADDED extras)."""
         s = self.static
-        if not s or not self.realtime_live:
+        if not self.realtime_live:
             return []
         rows = []
         for tu in self._added_trips:
@@ -506,16 +412,15 @@ class BoardQueries(MapQueries):
                 t = stu.departure_time or stu.arrival_time
                 if not t or t < now - 30:
                     continue
-                route = s.routes.get(tu.trip.route_id or "", {})
-                last = tu.stop_updates[-1].stop_id if tu.stop_updates else None
+                line = self.route_info(tu.trip.route_id)
+                last = tu.stop_updates[-1].stop_id
                 rows.append({
                     "trip_id": tu.trip.trip_id,
                     "train": tu.vehicle_label,
                     "route_id": tu.trip.route_id,
-                    "route_name": route.get("long_name", tu.trip.route_id or "Metra"),
-                    "route_short": route.get("short_name", tu.trip.route_id or "?"),
-                    "color": route.get("color", "#888888"),
-                    "text_color": route.get("text_color", "#FFFFFF"),
+                    **line,
+                    "route_name": line["route_name"] or "Metra",
+                    "route_short": line["route_short"] or "?",
                     "destination": s.stop_name(last),
                     "scheduled": None,
                     "time": float(t),
@@ -541,50 +446,32 @@ class BoardQueries(MapQueries):
         now = time.time() if now is None else now
         if not s or trip_id not in s.trips:
             raise KeyError(trip_id)
-        trip = s.trips[trip_id]
-        sts = s.trip_stops.get(trip_id) or []
-        span = s.trip_spans.get(trip_id)
-        if not sts or not span:
+        # Today's run, or the one still finishing after midnight.
+        d = s.trip_service_date(trip_id, now, early=1800, late=1800)
+        if d is None:
             raise KeyError(trip_id)
-        # The service day this trip runs on that's closest to now (today's run, or the
-        # one still finishing after midnight).
-        best = None
-        for d in s.candidate_service_dates(now):
-            if trip[T_SERVICE] not in s.active_services(d):
-                continue
-            base = s.service_day_start(d)
-            start, end = base + span[0], base + span[1]
-            dist = 0 if start - 1800 <= now <= end + 1800 else min(abs(now - start), abs(now - end))
-            if best is None or dist < best[0]:
-                best = (dist, d, base)
-        if best is None:
-            raise KeyError(trip_id)
-        _, d, base = best
-        live = self.realtime_live and self._rt_matches_date(trip_id, d)
+        base = s.service_day_start(d)
+        sts = s.trip_stops[trip_id]
+        live = self._live_on(trip_id, d)
         vehicle = next((t for t in self._all_trains(now).get("trains", []) if t.get("trip_id") == trip_id), None)
         gps = self._gps.get(trip_id)
-        gps = gps if gps and gps.get("service_date") == d else None
+        gps = gps if gps and gps["service_date"] == d else None
         preds = [self._predict(trip_id, x[S_SEQ], base) if live else None for x in sts]
-        known = [p for p in preds if p and p.get("delay") is not None]
-        delay = (known[-1]["delay"] if known else None)
-        tracking = False
+        delay = next((p["delay"] for p in reversed(preds) if p and p["delay"] is not None), None)
+        known, tracking = delay is not None, False
         if delay is None and vehicle and vehicle.get("delay") is not None:
             delay, tracking = vehicle["delay"], bool(vehicle.get("tracking"))
         elif delay is None and gps:
             delay, tracking = gps.get("delay"), True
-        cancelled = bool(preds[0] and preds[0].get("cancelled"))
-        stops = []
-        for x, p in zip(sts, preds):
-            sched = base + (x[S_ARR] if x[S_ARR] is not None else x[S_DEP])
-            est = p["time"] if p and p.get("time") else sched + (delay or 0)
-            stops.append({
-                "stop_id": x[S_STOP],
-                "station_id": self._station_of(x[S_STOP]),
-                "name": s.stop_name(x[S_STOP]),
-                "scheduled": sched,
-                "time": est,
-                "skipped": bool(p and p.get("skipped")),
-            })
+        cancelled = bool(preds[0] and preds[0]["cancelled"])
+        stops = [{
+            "stop_id": x[S_STOP],
+            "station_id": self._station_of(x[S_STOP]),
+            "name": s.stop_name(x[S_STOP]),
+            "scheduled": base + x[S_ARR],
+            "time": p["time"] if p and p["time"] else base + x[S_ARR] + (delay or 0),
+            "skipped": bool(p and p["skipped"]),
+        } for x, p in zip(sts, preds)]
         running = not cancelled and stops[0]["time"] - 60 <= now <= stops[-1]["time"] + 60
         next_i = None
         if running:
@@ -595,21 +482,13 @@ class BoardQueries(MapQueries):
                 next_i = next((i for i, st in enumerate(stops) if st["time"] >= now and not st["skipped"]), None)
         for i, st in enumerate(stops):
             st["passed"] = next_i is not None and i < next_i or (not running and stops[-1]["time"] < now)
-        route = s.routes.get(trip[T_ROUTE], {})
         return {
-            "trip_id": trip_id,
-            "train": trip[T_SHORT_NAME] or self._running_labels.get(trip_id),
-            "route_id": trip[T_ROUTE],
-            "route_short": route.get("short_name", trip[T_ROUTE]),
-            "route_name": route.get("long_name", trip[T_ROUTE]),
-            "color": route.get("color", "#888888"),
-            "text_color": route.get("text_color", "#FFFFFF"),
+            **self._train_info(trip_id),
             "origin": stops[0]["name"],
-            "destination": s.trip_destination(trip_id),
             "direction": self._direction(sts[0][S_STOP], sts[-1][S_STOP]),
             "delay": delay,
-            "live": bool(live and known),
-            "tracking": tracking and not (live and known),
+            "live": known,
+            "tracking": tracking,
             "cancelled": cancelled,
             "running": running,
             "next_index": next_i,
@@ -620,11 +499,9 @@ class BoardQueries(MapQueries):
         }
 
     def line_schedule(self, route: str, direction: str, day: str = "weekday", now: float | None = None) -> dict:
-        """A line's whole printed timetable for one direction and kind of day, like
-        Metra's PDF: the stations in order, and every train with its time at each.
-
-        `day` is weekday, saturday or sunday: the next date of that kind (today when
-        it is one) decides which services run, so schedule changes and holidays count."""
+        """A line's whole timetable for one direction and kind of day, like Metra's PDF:
+        the stations in order, and every train with its time at each. The next date of
+        that kind (or today) decides which services run, so holidays count."""
         s = self.static
         now = time.time() if now is None else now
         if not s or route not in s.routes:
@@ -659,66 +536,45 @@ class BoardQueries(MapQueries):
         anchor: str = max(set(ends), key=ends.count) if ends else ""
         trains: list[tuple[int, dict]] = []
         for trip_id, trip, sts in runs:
-            times: dict[str, int] = {x[S_STOP]: (x[S_DEP] if x[S_DEP] is not None else x[S_ARR]) for x in sts}
-            first = sts[0][S_DEP] if sts[0][S_DEP] is not None else sts[0][S_ARR]
-            key: int = times.get(anchor, first or 0)
-            num = re.match(r"[^_]+_[A-Z]+(\d+)_", trip_id)
-            trains.append((key, {"trip_id": trip_id, "train": trip[T_SHORT_NAME] or (num.group(1) if num else None),
-                                 "times": [times.get(stop) for stop in order]}))
+            times: dict[str, int] = {x[S_STOP]: x[S_DEP] for x in sts}
+            trains.append((times.get(anchor, sts[0][S_DEP] or 0), {
+                "trip_id": trip_id, "train": trip[T_SHORT_NAME] or train_number(trip_id),
+                "times": [times.get(stop) for stop in order]}))
         trains.sort(key=lambda t: t[0])
-        r = s.routes.get(route, {})
-        return {"route": route, "route_short": r.get("short_name", route), "route_name": r.get("long_name", route),
-                "color": r.get("color"), "text_color": r.get("text_color"), "direction": direction, "day": day,
+        return {"route": route, **self.route_info(route), "direction": direction, "day": day,
                 "date": d.isoformat(), "service_day_start": s.service_day_start(d), "today": d == today,
                 "stations": [{"id": stop, "name": s.stop_name(stop) or stop} for stop in order],
                 "trains": [t for _, t in trains], "schedule_version": s.version}
 
     def line_schedule_json(self, route: str, direction: str, day: str = "weekday",
                            now: float | None = None) -> StaticJson:
-        """line_schedule as ready-made JSON with an ETag. It only changes with the
-        schedule and the service day, so it's built once per (line, direction,
-        kind of day, service day) and schedule."""
+        """line_schedule as ready-made JSON, built once per service day and schedule."""
         now = time.time() if now is None else now
         memo: dict = self._once("schedule_json", dict)
         key = (route, direction, day, self.static.local_date(now - 3 * 3600))
         hit = memo.get(key)
         if hit is None:
-            built = StaticJson(self.line_schedule(route, direction, day, now))  # raises for a bad route/day
+            hit = StaticJson(self.line_schedule(route, direction, day, now))  # raises for a bad route/day
             if len(memo) > 256:
                 memo.clear()
-            hit = memo[key] = built
+            memo[key] = hit
         return hit
 
-    def _route_trips(self) -> dict[str, list[tuple[str, tuple]]]:
-        """route -> [(trip_id, trip)], built once per schedule (instead of going
-        through every trip in the schedule to find one line's)."""
-        def build() -> dict[str, list[tuple[str, tuple]]]:
-            out: dict[str, list[tuple[str, tuple]]] = {}
-            for trip_id, trip in self.static.trips.items():
-                out.setdefault(trip[T_ROUTE], []).append((trip_id, trip))
-            return out
-        return self._once("route_trips", build)
-
     def line_trains(self, route: str, direction: str | None = None, now: float | None = None, limit: int = 60) -> dict:
-        """Every train on one line still to run today in one direction (running ones first).
-
-        For each: train number, where it starts and ends with times, and for a running
-        train its next stop and delay (Metra's prediction, else the GPS estimate).
-        """
+        """Every train on one line still to run today (running ones first): where it
+        starts and ends with times, and for a running train its next stop and delay
+        (Metra's prediction, else the GPS estimate)."""
         s = self.static
         now = time.time() if now is None else now
-        if not s:
-            return {"route": route, "direction": direction, "trains": []}
         if route not in s.routes:
             raise KeyError(route)
         until = self.day_end(now)
         rows = []
-        seen: set[tuple[str, date]] = set()
         for d in s.candidate_service_dates(now):
             base = s.service_day_start(d)
             services = s.active_services(d)
             for trip_id, trip in self._route_trips().get(route, []):
-                if trip[T_SERVICE] not in services or (trip_id, d) in seen:
+                if trip[T_SERVICE] not in services:
                     continue
                 span = s.trip_spans.get(trip_id)
                 sts = s.trip_stops.get(trip_id)
@@ -728,20 +584,19 @@ class BoardQueries(MapQueries):
                 if start >= until or end < now - 3 * 3600:
                     continue
                 first, last = sts[0], sts[-1]
-                if direction and self._direction(first[S_STOP], last[S_STOP]) != direction:
+                way = self._direction(first[S_STOP], last[S_STOP])
+                if direction and way != direction:
                     continue
-                live = self.realtime_live and self._rt_matches_date(trip_id, d)
+                live = self._live_on(trip_id, d)
                 pred_first = self._predict(trip_id, first[S_SEQ], base) if live else None
                 cancelled = bool(pred_first and pred_first["cancelled"])
                 pred_last = self._predict(trip_id, last[S_SEQ], base) if live else None
-                delay, next_stop, tracking = None, None, False
-                if live:
-                    delay = (pred_last or pred_first or {}).get("delay")
+                delay, next_stop, tracking = (pred_last or pred_first or {}).get("delay"), None, False
                 gps = self._gps.get(trip_id)
-                if gps and gps.get("service_date") == d and not gps.get("finished") and delay is None:
+                if gps and gps["service_date"] == d and not gps.get("finished") and delay is None:
                     delay, next_stop, tracking = gps["delay"], gps["next_stop"], True
                 end_est = end + (delay or 0)
-                if end_est < now - 60 and not cancelled:
+                if (end if cancelled else end_est + 60) < now:
                     continue  # already done
                 running = start + min(delay or 0, 0) <= now <= end_est
                 if running and next_stop is None:
@@ -752,10 +607,6 @@ class BoardQueries(MapQueries):
                         if t >= now:
                             next_stop = s.stop_name(x[S_STOP])
                             break
-                if cancelled and end < now:
-                    continue
-                seen.add((trip_id, d))
-                route_info = s.routes.get(route, {})
                 rows.append({
                     "trip_id": trip_id,
                     "train": trip[T_SHORT_NAME] or self._running_labels.get(trip_id),
@@ -765,19 +616,17 @@ class BoardQueries(MapQueries):
                     "dest_time": end_est,
                     "dest_time_scheduled": end,
                     "delay": delay,
-                    "live": bool(live and (pred_first or pred_last) and not tracking),
+                    "live": bool((pred_first or pred_last) and not tracking),
                     "tracking": tracking,
                     "cancelled": cancelled,
                     "running": running and not cancelled,
                     "next_stop": next_stop if running else None,
-                    "direction": self._direction(first[S_STOP], last[S_STOP]),
-                    "color": route_info.get("color", "#888888"),
+                    "direction": way,
+                    "color": s.routes[route]["color"],
                 })
         rows.sort(key=lambda r: (not r["running"], r["origin_time"]))
-        r = s.routes.get(route, {})
         return {
-            "route": route, "route_short": r.get("short_name", route), "route_name": r.get("long_name", route),
-            "color": r.get("color"), "text_color": r.get("text_color"), "direction": direction,
+            "route": route, **self.route_info(route), "direction": direction,
             "trains": rows[:limit], "data_as_of": self.data_as_of("tripupdates"), "generated_at": now,
         }
 
