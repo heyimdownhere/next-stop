@@ -19,9 +19,8 @@ from .user_settings import UserSettings
 from .util import StaticJson, csv_response, json_response as _json
 
 
-def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
-                leg: Callable = commute_leg, prefix: str = "/api/cta") -> APIRouter:
-    r = APIRouter(prefix=prefix, tags=["CTA"])
+def make_router(cta: CtaTracker, store: UserSettings, settings: Settings) -> APIRouter:
+    r = APIRouter(tags=["CTA"])
     static: dict[str, tuple[str, StaticJson]] = {}
 
     def need_cta():
@@ -45,10 +44,10 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
             hit = static[name] = (version, StaticJson(build()))
         return hit[1]
 
-    def profile(cfg: dict | None = None) -> dict:
+    def profile() -> dict:
         """CTA home/work. Switch time and workdays fall back to COMMUTE_SWITCH_TIME
         and WORK_DAYS (they're about you, not the railroad); stations never do."""
-        cfg = store.load() if cfg is None else cfg
+        cfg = store.load()
         known = cta.schedule.stations if cta.schedule else {}
         home = cfg["home_station"] if cfg["home_station"] in known else None
         work = cfg["work_station"] if cfg["work_station"] in known else None
@@ -58,7 +57,7 @@ def make_router(cta: CtaTracker, store: UserSettings, settings: Settings,
             "switch_time": cfg["switch_time"] or settings.commute_switch_time,
             "work_days": list(cfg["work_days"] if cfg["work_days"] is not None else settings.work_days),
         }
-        p["leg"] = leg(p, tz=TZ) if cta.schedule else None
+        p["leg"] = commute_leg(p, tz=TZ) if cta.schedule else None
         return p
 
     @r.get("/status")

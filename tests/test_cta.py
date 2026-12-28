@@ -19,7 +19,6 @@ from app import cta as cta_mod
 from app.config import Settings
 from app.cta import TZ, CtaTracker, group_key, parse_cta_zip, route_id
 from app.cta_api import make_router
-from app.main import _commute_leg
 from app.user_settings import UserSettings
 
 MON_0755 = datetime(2026, 11, 9, 7, 55, tzinfo=TZ).timestamp()   # a Monday
@@ -353,7 +352,7 @@ def api(tmp_path, schedule):
     settings = Settings(api_token=None, config_dir=tmp_path, static_url="", published_url="", realtime_base="",
                         realtime_interval=30, static_check_interval=300, port=8080)
     app = FastAPI()
-    app.include_router(make_router(t, UserSettings(tmp_path / "cta-settings.json"), settings, _commute_leg))
+    app.include_router(make_router(t, UserSettings(tmp_path / "cta-settings.json"), settings), prefix="/api/cta")
     return TestClient(app), tmp_path
 
 

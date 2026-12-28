@@ -2,10 +2,6 @@
 
 The browser only ever talks to this server; all Metra and CTA requests are
 made server-side (a Metra data-license requirement).
-
-create_app() builds everything. Each transit system is registered as a
-System (see app/systems.py) and gets its API under /api/<id>/. Metra's is
-also served at /api/... where it has always been.
 """
 
 from __future__ import annotations
@@ -13,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -21,7 +16,6 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, Response
 
 from .basemap import BaseMap
-from .commute import commute_leg
 from .commute_alerts import CommuteAlerts
 from .config import Settings, load_settings
 from .cta import CtaTracker
@@ -38,9 +32,8 @@ from .web import WEB_DIR, AdminToken, BodyLimit, ClientLimit, HostCheck, IndexPa
 
 log = logging.getLogger("metra")
 
-# How many map fonts/sprites may be fetched from Protomaps at once. Each fetch
-# waits on the network in a worker thread; capping them keeps threads free for
-# the boards.
+# How many map fonts/sprites may be fetched from Protomaps at once. Each waits in a
+# worker thread; the cap keeps threads free for the boards.
 ASSET_FETCHES = 4
 
 
@@ -48,19 +41,19 @@ async def _map_loop(basemap: BaseMap):
     """Download the self-hosted map on first start, then refresh it now and then."""
     await asyncio.sleep(5)  # let the schedule download go first
     while True:
+        pause = 6 * 3600
         if basemap.needs_download():
             await asyncio.to_thread(basemap.download)
-            await asyncio.sleep(3600 if basemap.error else 6 * 3600)
-        else:
-            await asyncio.sleep(6 * 3600)
+            if basemap.error:
+                pause = 3600
+        await asyncio.sleep(pause)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # The HTTP client logs every request at INFO: several lines a minute of
-    # "HTTP Request: GET ..." for the feed polls. Failures are logged by the app.
-    # LOG_LEVEL=DEBUG still shows them.
+    # The HTTP client logs every request at INFO, several lines a minute for the feed
+    # polls. Failures are logged by the app; LOG_LEVEL=DEBUG still shows them all.
     if logging.getLogger().getEffectiveLevel() > logging.DEBUG:
         for name in ("httpx2", "httpcore2", "httpx", "httpcore"):
             logging.getLogger(name).setLevel(logging.WARNING)
@@ -68,7 +61,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     tracker = Tracker(settings)
     commute = MetraCommute(tracker, UserSettings(settings.config_dir / "settings.json"), settings)
-    # CTA is kept apart: its own tracker, schedule cache (/config/cta) and settings file.
     cta = CtaTracker(settings.config_dir, settings.cta_api_key, settings.cta_static_url,
                      check_hours=settings.cta_static_check_hours, enabled=settings.cta_enabled,
                      history_days=settings.cta_history_days)
@@ -84,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     metra_router.include_router(make_find_router(tracker))
     systems = [
         System("metra", "Metra", tracker, metra_router, live=settings.realtime_enabled),
-        System("cta", "CTA 'L'", cta, make_cta_router(cta, cta_settings, settings, commute_leg, prefix=""),
+        System("cta", "CTA 'L'", cta, make_cta_router(cta, cta_settings, settings),
                enabled=settings.cta_enabled, live=bool(settings.cta_api_key)),
     ]
 
@@ -114,23 +106,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.commute, app.state.systems = commute, systems
     app.state.stop_alerts, app.state.commute_alerts = stop_alerts, commute_alerts
 
-    # Outermost first: refuse unknown host names, add the safety headers (also to
-    # refusals), check the admin token for changes, cap request bodies, then
-    # compress (JSON and the JS/CSS bundles: the map library alone is ~1 MB,
-    # which matters on phone data).
+    # Added innermost first. A request goes through them in the opposite order: host
+    # check, safety headers (also on the refusals after it), who is asking, spam limit (which counts
+    # per account), admin token, body size, compression.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
     app.add_middleware(BodyLimit, max_bytes=64 * 1024)
     if settings.admin_token:
         app.add_middleware(AdminToken, token=settings.admin_token)
     if settings.client_requests_per_minute:
         app.add_middleware(ClientLimit, per_minute=settings.client_requests_per_minute)
-    # Who is asking (accounts through Cloudflare Access), before the spam limit
-    # so that counts per account.
     verifier = (AccessVerifier(settings.access_team or "", settings.access_aud or "")
                 if settings.access_enabled else None)
     app.add_middleware(Identity, hosts=settings.access_hosts, verifier=verifier, owner_email=settings.owner_email)
     app.add_middleware(SecurityHeaders)
-    # The health check inside the container asks for 127.0.0.1, which is always allowed.
     app.add_middleware(HostCheck, allowed=settings.allowed_hosts, access=settings.access_hosts)
 
     @app.get("/api/me")
@@ -154,12 +142,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """200 once any system can answer; each system's state is listed."""
         states = [s.summary() for s in systems if s.enabled]
         ok = any(s["loaded"] for s in states)
-        metra = tracker.static is not None
         return json_response({
             "status": "ok" if ok else "starting",
             "systems": states,
             # Kept for older clients: Metra's own state.
-            "static_loaded": metra,
+            "static_loaded": tracker.loaded,
             "mode": "realtime" if settings.realtime_enabled else "schedule-only",
             "realtime_live": tracker.realtime_live,
         }, 200 if ok else 503)
@@ -191,9 +178,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         data, encoding = basemap.tile(z, x, y)
         if data is None:
             return Response(status_code=204, headers=tile_cache)
-        headers = dict(tile_cache)
-        if encoding:
-            headers["Content-Encoding"] = encoding  # already compressed; GZipMiddleware leaves it alone
+        # Already compressed: GZipMiddleware leaves it alone.
+        headers = {**tile_cache, **({"Content-Encoding": encoding} if encoding else {})}
         return Response(data, media_type="application/vnd.mapbox-vector-tile", headers=headers)
 
     asset_fetches = asyncio.Semaphore(ASSET_FETCHES)
@@ -235,19 +221,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 app = create_app()
 
-# Kept for tests and scripts that reach into the running app.
+# For tests and scripts that reach into the running app.
 tracker: Tracker = app.state.tracker
 cta: CtaTracker = app.state.cta
 basemap: BaseMap = app.state.basemap
-settings: Settings = app.state.settings
 
 
 def profile(now: float | None = None) -> dict:
     return app.state.commute.profile(now)
-
-
-def _commute_leg(p: dict, now: float | None = None, tz=None) -> dict | None:
-    return commute_leg(p, now, tz or (tracker.static.tz if tracker.static else None))
-
-
-__all__ = ["app", "create_app", "tracker", "cta", "basemap", "settings", "profile", "Path"]
