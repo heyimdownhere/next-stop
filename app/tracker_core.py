@@ -119,6 +119,12 @@ class TrackerCore:
     def loaded(self) -> bool:
         return self._static is not None
 
+    def static_trip(self, ref: rtp.TripRef | None) -> str | None:
+        """The schedule's trip id for a train in the realtime feeds."""
+        if ref is None or self.static is None:
+            return None
+        return self.static.resolve_trip(ref.trip_id, ref.route_id, ref.start_time, ref.start_date, ref.direction_id)
+
     # ---- lifecycle -------------------------------------------------------
     async def start(self) -> None:
         self._client = httpx.AsyncClient(

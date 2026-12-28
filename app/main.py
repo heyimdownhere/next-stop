@@ -90,9 +90,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await system.tracker.start()
         map_task = asyncio.create_task(_map_loop(basemap), name="map")
         await stop_alerts.start()
-        await commute_alerts.start()
+        commute_alerts.checks.start()
         yield
-        await commute_alerts.stop()
+        await commute_alerts.checks.stop()
         await stop_alerts.stop()
         map_task.cancel()
         for system in reversed(systems):

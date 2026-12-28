@@ -1,54 +1,35 @@
-"""Stop alerts: a phone notification as your Metra train nears your stop.
+"""Stop alerts: a phone notification as your train nears your stop.
 
 You pick a train and the stop you're getting off at (the bell next to a stop in
-a train's list of stops). The server then watches that train, using the same
-live data the boards use, and sends a notification:
+a train's list of stops). The server then watches that train with the same live
+data the boards use, and sends, as each device chooses:
 
   - "previous": when the train leaves the stop before yours,
-  - "stops":    when it's N stops from yours, and again as it leaves each stop
-                after that ("3 stops to go", "2 stops to go", "Next stop"),
+  - "stops":    when it's N stops from yours, and again as it leaves each one after,
   - "minutes":  when it's about N minutes from your stop,
-  - "arrived":  when Metra's data shows the train at your station,
+  - "arrived":  when the live data shows the train at your station,
+  - "delays":   when it's DELAY_STEP or more later (or earlier) than you were last told,
 
-any of them, as each device chooses. On top of those, if Metra's live data
-shows the train getting DELAY_STEP or more later (or earlier) than when you
-were last told, a delay update is sent ("delays", on unless turned off), and
-a Metra alert naming your stop (an elevator out, an entrance closed) is sent
-once, as Line news does for home and work.
+and, once, any Metra alert naming your stop (an elevator out, an entrance closed).
 
-CTA 'L' trains work the same way (trip id "cta:<run>"): the server follows the
-run through Train Tracker every CTA_EVERY seconds. Its stops are matched by
-station, since a CTA train's list of stops shrinks as it goes, and its "delay"
-is how much later the train is due at your stop than when the alert was set.
+CTA 'L' trains have the trip id "cta:<run>". Their stops are matched by station,
+since a CTA train's list of stops shrinks as it goes, and their "delay" is how much
+later the train is due at your stop than when the alert was set.
 
-Each alert can have its own settings, overriding the device's for that train
-only (PUT /stop-alerts/{id}).
-
-Nothing runs on the phone, so alerts arrive with the screen locked and the app
-closed.
-
-Each device is its own: the app works out a device id once, a fingerprint of
-the device (hardware, screen, browser, language, time zone, how it draws text),
-keeps it in the browser's storage, and sends it with every stop-alert request
-(X-Device-Id). The
-server gives each new device id its own random ntfy topic and remembers it in
-/config/stop-alert-devices.json, along with that device's alert timing. A
-device only sees, and is only notified about, its own alerts.
-
-Notifications go through a Notifier: ntfy (each device's own topic), or Home
-Assistant when HOME_ASSISTANT_URL and HOME_ASSISTANT_TOKEN are set (each device
-picks its own notify service, e.g. notify.mobile_app_pixel_8, in Settings).
+The app makes a device id once (a fingerprint of the browser), keeps it, and sends
+it as X-Device-Id. The server gives each device its own random ntfy topic; a device
+only sees, and only hears about, its own alerts.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -59,8 +40,9 @@ import httpx2 as httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from .cta_live import TrainTrackerError
 from .identity import current_user, user_key
-from .util import atomic_write, haversine_m as distance_m, json_response as _json
+from .util import Repeating, atomic_write, haversine_m as distance_m, json_response as _json
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -75,12 +57,13 @@ ALERT_KINDS = ("previous", "stops", "minutes", "arrived")
 DEFAULT_ALERTS = ["previous", "minutes"]
 # What the "when" setting of the first version meant.
 WHEN_TO_ALERTS = {"both": ["previous", "minutes"], "previous": ["previous"], "minutes": ["minutes"]}
+# What a device chooses, and one alert can override; and its commute notifications.
+SETTINGS = ("alerts", "minutes", "stops", "delays")
+COMMUTE_SETTINGS = ("leave_morning", "leave_evening", "walk_home", "walk_work", "line_news")
 ARRIVE_RADIUS = 200       # m: a train this close to the station is there (as the GPS estimates use)
 ARRIVE_FIX_AGE = 120      # s: an older GPS fix says nothing about arriving now
 ARRIVE_LATE = 120         # s: with no position, an arrival time this far past still counts
-DEFAULT_MINUTES = 3
 MAX_MINUTES = 30
-DEFAULT_STOPS = 3
 MAX_STOPS = 10
 DELAY_STEP = 300          # s: a delay change this big is news
 CTA_EVERY = 30            # s between Train Tracker looks at a watched CTA train
@@ -93,11 +76,10 @@ MAX_DEVICES = 200
 GIVE_UP_AFTER = 6 * 3600  # a watch older than this is dropped, whatever happened
 NEWS_KEEP = 2 * 86400     # s: an alert told to a device isn't told again for this long
 SEND_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
-# What the app sends: 32 hex characters from the browser's random generator.
 DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-# A signed-in account has one device, whatever phone or computer it uses, so
-# its alerts and topic follow it. Its id is this plus identity.user_key(email);
-# no browser can ask for such an id with X-Device-Id.
+# A signed-in account has one device, whatever phone or computer it uses, so its
+# alerts and topic follow it. Its id is this plus identity.user_key(email); no
+# browser can ask for such an id with X-Device-Id.
 ACCOUNT_PREFIX = "acct-"
 TOPIC_PREFIX = "nextstop-"
 
@@ -112,13 +94,32 @@ class Notifier:
     """Sends one notification to one device. `send` raises if it didn't go."""
 
     channel = "none"
+    name = ""
+    setting = ""
+
+    def __init__(self, url: str, token: str | None = None, client: httpx.AsyncClient | None = None):
+        self.url, self.token = url.rstrip("/"), token
+        self.host = self.url.split("://", 1)[-1]
+        self._client = client
 
     def describe(self) -> str:
-        return self.channel
+        return f"{self.name} ({self.host})"
 
     def subscribe_info(self, topic: str) -> dict:
         """What a device needs to start receiving its notifications."""
         return {}
+
+    async def _request(self, method: str, path: str = "", **kw) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if self._client is not None:
+            r = await self._client.request(method, self.url + path, headers=headers, **kw)
+        else:
+            async with httpx.AsyncClient(timeout=SEND_TIMEOUT, follow_redirects=False) as client:
+                r = await client.request(method, self.url + path, headers=headers, **kw)
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"{self.name} refused it (HTTP {r.status_code}): check {self.setting}")
+        r.raise_for_status()
+        return r
 
     async def send(self, to: str, title: str, message: str, *, tags: tuple[str, ...] = (),
                    urgent: bool = True) -> None:
@@ -128,15 +129,8 @@ class Notifier:
 class NtfyNotifier(Notifier):
     """ntfy (https://ntfy.sh or your own ntfy server). `to` is the device's topic."""
 
-    channel = "ntfy"
-
-    def __init__(self, url: str, token: str | None = None, client: httpx.AsyncClient | None = None):
-        self.url, self.token = url.rstrip("/"), token
-        self.host = self.url.split("://", 1)[-1]
-        self._client = client
-
-    def describe(self) -> str:
-        return f"ntfy ({self.host})"
+    channel = name = "ntfy"
+    setting = "NTFY_TOKEN"
 
     def subscribe_info(self, topic: str) -> dict:
         return {"server": self.url, "topic": topic,
@@ -148,17 +142,8 @@ class NtfyNotifier(Notifier):
                    urgent: bool = True) -> None:
         # JSON publishing (POST to the server's root) keeps titles with any
         # characters out of HTTP headers, and the topic out of the logged address.
-        body = {"topic": to, "title": title, "message": message,
-                "tags": list(tags), "priority": 5 if urgent else 3}
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        if self._client is not None:
-            r = await self._client.post(self.url, json=body, headers=headers)
-        else:
-            async with httpx.AsyncClient(timeout=SEND_TIMEOUT, follow_redirects=False) as client:
-                r = await client.post(self.url, json=body, headers=headers)
-        if r.status_code in (401, 403):
-            raise RuntimeError(f"ntfy refused it (HTTP {r.status_code}): check NTFY_TOKEN")
-        r.raise_for_status()
+        await self._request("POST", json={"topic": to, "title": title, "message": message,
+                                          "tags": list(tags), "priority": 5 if urgent else 3})
 
 
 # A Home Assistant notify service's name: "mobile_app_pixel_8" (notify.mobile_app_pixel_8).
@@ -176,34 +161,17 @@ class HomeAssistantNotifier(Notifier):
     `to` is the device's service name, e.g. "mobile_app_pixel_8"."""
 
     channel = "homeassistant"
+    name = "Home Assistant"
+    setting = "HOME_ASSISTANT_TOKEN"
     # Not phones: these don't reach a person's pocket.
     NOT_PHONES = {"send_message", "persistent_notification", "notify"}
-
-    def __init__(self, url: str, token: str, client: httpx.AsyncClient | None = None):
-        self.url, self.token = url.rstrip("/"), token
-        self._client = client
-
-    def describe(self) -> str:
-        return f"Home Assistant ({self.url.split('://', 1)[-1]})"
-
-    async def _request(self, method: str, path: str, **kw) -> httpx.Response:
-        headers = {"Authorization": f"Bearer {self.token}"}
-        if self._client is not None:
-            r = await self._client.request(method, self.url + path, headers=headers, **kw)
-        else:
-            async with httpx.AsyncClient(timeout=SEND_TIMEOUT, follow_redirects=False) as client:
-                r = await client.request(method, self.url + path, headers=headers, **kw)
-        if r.status_code in (401, 403):
-            raise RuntimeError(f"Home Assistant refused it (HTTP {r.status_code}): check HOME_ASSISTANT_TOKEN")
-        r.raise_for_status()
-        return r
 
     async def services(self) -> list[str]:
         """The notify services Home Assistant has, phones (mobile_app_...) first."""
         r = await self._request("GET", "/api/services")
-        names = [n for d in r.json() if isinstance(d, dict) and d.get("domain") == "notify"
-                 for n in (d.get("services") or {}) if HA_SERVICE.match(n) and n not in self.NOT_PHONES]
-        return sorted(set(names), key=lambda n: (not n.startswith("mobile_app_"), n))
+        names = {n for d in r.json() if isinstance(d, dict) and d.get("domain") == "notify"
+                 for n in (d.get("services") or {}) if HA_SERVICE.match(n) and n not in self.NOT_PHONES}
+        return sorted(names, key=lambda n: (not n.startswith("mobile_app_"), n))
 
     async def send(self, to: str, title: str, message: str, *, tags: tuple[str, ...] = (),
                    urgent: bool = True) -> None:
@@ -228,14 +196,18 @@ def make_notifier(settings: Settings) -> Notifier | None:
     return NtfyNotifier(settings.ntfy_url, settings.ntfy_token)
 
 
+def alert_text(a: dict) -> str:
+    text = a["description"] if a["description"] != a["header"] else ""
+    return (text[:400] or a["header"]) + " (Metra alert)"
+
+
 def station_alert_text(tracker: Tracker, station_id: str, a: dict) -> tuple[str, str]:
     """(title, message) for a Metra alert naming a station: an elevator out, an
     entrance closed, a platform moved. Used for your stop and for home/work."""
     name = tracker.station_label(station_id)
-    text = a["description"] if a["description"] and a["description"] != a["header"] else ""
     # Metra's alerts often start with the station's name already.
     title = a["header"] if a["header"].lower().startswith(name.lower()) else f"At {name}: {a['header']}"
-    return title, (text[:400] or a["header"]) + " (Metra alert)"
+    return title, alert_text(a)
 
 
 # ---- devices and the trains they watch ----------------------------------------------------
@@ -245,8 +217,8 @@ class Device:
     topic: str
     created_at: float
     alerts: list[str] = field(default_factory=lambda: list(DEFAULT_ALERTS))  # some of ALERT_KINDS
-    minutes: int = DEFAULT_MINUTES
-    stops: int = DEFAULT_STOPS        # "stops": start this many stops from yours
+    minutes: int = 3
+    stops: int = 3                    # "stops": start this many stops from yours
     delays: bool = True               # delay updates
     last_seen: float = 0.0
     # Commute notifications (commute_alerts.py): leave-now times ("HH:MM", the
@@ -260,8 +232,7 @@ class Device:
     news_sent: dict[str, float] = field(default_factory=dict)
     # With Home Assistant: this device's notify service ("mobile_app_pixel_8").
     ha_service: str | None = None
-    # The account (an email) for a signed-in account's one device (id
-    # ACCOUNT_PREFIX + key); None: the owner's devices, one per browser.
+    # The email of a signed-in account; None: one of the owner's browsers.
     user: str | None = None
 
 
@@ -296,13 +267,18 @@ class Watch:
         return self.trip_id.startswith(CTA_PREFIX)
 
     @property
-    def custom(self) -> bool:
-        return any(x is not None for x in (self.alerts, self.minutes, self.stops, self.delays))
+    def own(self) -> dict:
+        """This alert's own settings, where it has them."""
+        return {k: v for k in SETTINGS if (v := getattr(self, k)) is not None}
 
 
-def _from_dict(cls, row: dict):
-    names = {f.name for f in fields(cls)}
-    return cls(**{k: v for k, v in row.items() if k in names})
+def _given(alerts: list[str] | None, minutes: int | None, stops: int | None, delays: bool | None) -> dict:
+    """The settings that are given (not None). ValueError for no alert at all."""
+    if alerts is not None:
+        alerts = [k for k in ALERT_KINDS if k in alerts]
+        if not alerts:
+            raise ValueError("Pick at least one alert.")
+    return {k: v for k, v in zip(SETTINGS, (alerts, minutes, stops, delays)) if v is not None}
 
 
 class StopAlerts:
@@ -315,36 +291,36 @@ class StopAlerts:
         self.devices: dict[str, Device] = {d.id: d for d in self._read(self.devices_path, Device)}
         self.watches: dict[str, Watch] = {w.id: w for w in self._read(self.path, Watch)
                                           if w.device_id in self.devices}
-        self._task: asyncio.Task | None = None
+        self._checks = Repeating(self.check, CHECK_EVERY, "stop alerts")
 
     # -- saving -------------------------------------------------------------------------
     @staticmethod
     def _read(path: Path, cls) -> list:
         try:
             rows = json.loads(path.read_text())
-            if cls is Device:
-                for r in rows:
-                    if "alerts" not in r and r.get("when") in WHEN_TO_ALERTS:
-                        r["alerts"] = list(WHEN_TO_ALERTS[r["when"]])
-            return [_from_dict(cls, r) for r in rows]
+            for r in rows:
+                if "alerts" not in r and r.get("when") in WHEN_TO_ALERTS:  # a device of the first version
+                    r["alerts"] = list(WHEN_TO_ALERTS[r["when"]])
+            names = {f.name for f in fields(cls)}
+            return [cls(**{k: v for k, v in r.items() if k in names}) for r in rows]
         except FileNotFoundError:
             return []
         except (OSError, ValueError, TypeError, KeyError) as exc:
             log.warning("Ignoring unreadable %s: %s", path.name, exc)
             return []
 
-    def _write(self, path: Path, rows: list) -> None:
+    def _write(self, path: Path, rows: dict) -> None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps([asdict(r) for r in rows], indent=2).encode())
+            atomic_write(path, json.dumps([asdict(r) for r in rows.values()], indent=2).encode())
         except OSError as exc:
             log.warning("Could not save %s: %s", path.name, exc)
 
     def _save(self) -> None:
-        self._write(self.path, list(self.watches.values()))
+        self._write(self.path, self.watches)
 
-    def _save_devices(self) -> None:
-        self._write(self.devices_path, list(self.devices.values()))
+    def save_devices(self) -> None:
+        self._write(self.devices_path, self.devices)
 
     # -- devices ------------------------------------------------------------------------
     def device(self, device_id: str, now: float | None = None) -> Device:
@@ -367,11 +343,11 @@ class StopAlerts:
                     self._forget_oldest_device()
                 d = Device(id=device_id, topic=new_topic(), created_at=now, last_seen=now, user=user)
                 self.devices[device_id] = d
-                self._save_devices()
+                self.save_devices()
                 log.info("New %s for stop alerts (%d in all)", "account" if user else "device", len(self.devices))
             elif now - d.last_seen > 86400:  # once a day is plenty for "last seen"
                 d.last_seen = now
-                self._save_devices()
+                self.save_devices()
             return d
 
     def _forget_oldest_device(self) -> None:
@@ -382,129 +358,84 @@ class StopAlerts:
             raise ValueError("Too many devices have stop alerts set; try again later.")
         del self.devices[min(idle, key=lambda d: d.last_seen).id]
 
-    def address(self, device: Device) -> str:
-        """Where this device's notifications go: its Home Assistant notify
-        service, or its ntfy topic."""
-        if self.notifier is not None and self.notifier.channel == HomeAssistantNotifier.channel:
-            return device.ha_service or ""
-        return device.topic
+    def update_device(self, device: Device, **changes) -> Device:
+        with self._lock:
+            for k, v in changes.items():
+                setattr(device, k, v)
+            self.save_devices()
+        return device
 
     def set_ha_service(self, device: Device, raw: str | None) -> Device:
         """Pick this device's Home Assistant notify service (None or "" clears it)."""
         name = ha_service_name(raw) if raw else None
         if raw and not name:
             raise ValueError("A notify service is a name like mobile_app_pixel_8")
-        with self._lock:
-            device.ha_service = name
-            self._save_devices()
-        return device
+        return self.update_device(device, ha_service=name)
 
     def new_topic_for(self, device: Device) -> Device:
         """Give a device a fresh topic (e.g. if the old one was shared by mistake)."""
-        with self._lock:
-            device.topic = new_topic()
-            self._save_devices()
-        return device
-
-    @staticmethod
-    def _clean_alerts(alerts: list[str] | None) -> list[str] | None:
-        if alerts is None:
-            return None
-        alerts = [k for k in ALERT_KINDS if k in alerts]
-        if not alerts:
-            raise ValueError("Pick at least one alert.")
-        return alerts
+        return self.update_device(device, topic=new_topic())
 
     def update_settings(self, device: Device, alerts: list[str] | None, minutes: int | None,
                         stops: int | None = None, delays: bool | None = None) -> Device:
-        alerts = self._clean_alerts(alerts)
-        with self._lock:
-            if alerts is not None:
-                device.alerts = alerts
-            if minutes is not None:
-                device.minutes = minutes
-            if stops is not None:
-                device.stops = stops
-            if delays is not None:
-                device.delays = delays
-            self._save_devices()
-        return device
+        return self.update_device(device, **_given(alerts, minutes, stops, delays))
 
-    @staticmethod
-    def effective(w: Watch, device: Device) -> Device:
-        """The device's settings with this alert's own on top."""
-        return replace(device, alerts=list(w.alerts) if w.alerts is not None else list(device.alerts),
-                       minutes=w.minutes if w.minutes is not None else device.minutes,
-                       stops=w.stops if w.stops is not None else device.stops,
-                       delays=w.delays if w.delays is not None else device.delays)
+    def _mine(self, device: Device, watch_id: str) -> Watch:
+        """KeyError if it isn't this device's alert."""
+        w = self.watches[watch_id]
+        if w.device_id != device.id:
+            raise KeyError(watch_id)
+        return w
 
     def update_watch(self, device: Device, watch_id: str, alerts: list[str] | None = None,
                      minutes: int | None = None, stops: int | None = None, delays: bool | None = None,
                      reset: bool = False) -> Watch:
-        """Give one alert its own settings (only the ones given change), or
-        `reset` it to the device's. KeyError if it isn't this device's alert."""
-        alerts = self._clean_alerts(alerts)
+        """Give one alert its own settings (only the ones given change), or `reset`
+        it to the device's. KeyError if it isn't this device's alert."""
+        changes = {**(dict.fromkeys(SETTINGS) if reset else {}), **_given(alerts, minutes, stops, delays)}
         with self._lock:
-            w = self.watches.get(watch_id)
-            if w is None or w.device_id != device.id:
-                raise KeyError(watch_id)
-            if reset:
-                w.alerts = w.minutes = w.stops = w.delays = None
-            if alerts is not None:
-                w.alerts = alerts
-            if minutes is not None:
-                w.minutes = minutes
-            if stops is not None:
-                w.stops = stops
-            if delays is not None:
-                w.delays = delays
+            w = self._mine(device, watch_id)
+            for k, v in changes.items():
+                setattr(w, k, v)
             self._save()
         return w
 
-    def update_commute(self, device: Device, changes: dict) -> Device:
-        with self._lock:
-            for k, v in changes.items():
-                setattr(device, k, v)
-            self._save_devices()
-        return device
-
-    @staticmethod
-    def commute_view(dev: Device) -> dict:
-        return {"leave_morning": dev.leave_morning, "leave_evening": dev.leave_evening,
-                "walk_home": dev.walk_home, "walk_work": dev.walk_work, "line_news": dev.line_news}
-
     @staticmethod
     def settings_view(dev: Device) -> dict:
-        return {"alerts": list(dev.alerts), "minutes": dev.minutes, "stops": dev.stops, "delays": dev.delays}
+        return {k: getattr(dev, k) for k in SETTINGS}
 
     # -- adding and removing ------------------------------------------------------------
+    def _set(self, w: Watch) -> Watch:
+        """Keep a new watch, in place of any for the same train and stop."""
+        with self._lock:
+            mine = [o for o in self.watches.values() if o.device_id == w.device_id]
+            same = [o for o in mine if o.trip_id == w.trip_id and
+                    (o.station_id == w.station_id if w.cta else o.stop_index == w.stop_index)]
+            for o in same:
+                del self.watches[o.id]
+            if len(mine) - len(same) >= MAX_WATCHES:
+                raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
+            self.watches[w.id] = w
+            self._save()
+        return w
+
     def add(self, device: Device, trip_id: str, stop_index: int, now: float | None = None) -> Watch:
         """Watch `trip_id` for its stop number `stop_index`, for this device. A train
-        can have alerts at several of its stops; asking again for the same stop
-        starts that one afresh."""
+        can have alerts at several of its stops."""
         now = time.time() if now is None else now
         d = self.tracker.trip_detail(trip_id, now)  # KeyError: unknown train
-        stops = d["stops"]
-        if not 0 < stop_index < len(stops):
+        if not 0 < stop_index < len(d["stops"]):
             raise ValueError("Pick a stop after the train's first stop.")
-        st = stops[stop_index]
+        st = d["stops"][stop_index]
         if d["cancelled"]:
             raise ValueError("This train is cancelled.")
         if st["skipped"]:
             raise ValueError(f"This train won't stop at {st['name']}.")
         if st["passed"] or st["time"] < now - 60:
             raise ValueError(f"This train has already been to {st['name']}.")
-        with self._lock:
-            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id
-                      and w.stop_index == stop_index]:
-                del self.watches[w.id]
-            if sum(w.device_id == device.id for w in self.watches.values()) >= MAX_WATCHES:
-                raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
-            w = Watch(id=secrets.token_hex(6), device_id=device.id, trip_id=trip_id, stop_index=stop_index,
-                      station_id=st["station_id"], stop_name=st["name"], created_at=now,
-                      told_delay=self._live_delay(d))
-            self.watches[w.id] = w
-            self._save()
+        w = self._set(Watch(id=secrets.token_hex(6), device_id=device.id, trip_id=trip_id, stop_index=stop_index,
+                            station_id=st["station_id"], stop_name=st["name"], created_at=now,
+                            told_delay=self._live_delay(d)))
         log.info("Stop alert set: train %s, before %s", d["train"] or trip_id, st["name"])
         return w
 
@@ -515,17 +446,15 @@ class StopAlerts:
         if self.cta is None or not self.cta.loaded:
             raise KeyError("CTA isn't available")
         f = await self.cta.follow(run)
-        passed = [{"stop_id": p["station_id"], "station_id": p["station_id"], "name": p["name"],
-                   "time": p["time"] or now, "scheduled": p["time"] or now, "passed": True, "skipped": False,
-                   "due": False} for p in f.get("passed", [])]
-        ahead = [{"stop_id": a["station_id"], "station_id": a["station_id"], "name": a["name"],
-                  "time": a["time"] or now, "scheduled": a["time"] or now, "passed": False, "skipped": False,
-                  "due": bool(a.get("due"))} for a in f["stops"]]
-        if not ahead:
+        if not f["stops"]:
             raise KeyError(run)
-        return {"cta": True, "trip_id": CTA_PREFIX + run, "train": run, "route_short": f.get("route_short"),
-                "color": f.get("color"), "text_color": f.get("text_color"),
-                "destination": f.get("destination"), "stops": passed + ahead, "next_index": len(passed),
+        passed = f.get("passed", [])
+        stops = [{"stop_id": x["station_id"], "station_id": x["station_id"], "name": x["name"],
+                  "time": x["time"] or now, "scheduled": x["time"] or now, "passed": i < len(passed),
+                  "skipped": False, "due": bool(x.get("due"))} for i, x in enumerate(passed + f["stops"])]
+        return {"cta": True, "trip_id": CTA_PREFIX + run, "train": run,
+                **{k: f.get(k) for k in ("route_short", "color", "text_color", "destination")},
+                "stops": stops, "next_index": len(passed),
                 "running": True, "cancelled": False, "live": True, "tracking": False, "delay": None,
                 "source": "CTA Train Tracker"}
 
@@ -546,27 +475,19 @@ class StopAlerts:
         if k is None:
             raise ValueError("This train isn't stopping there next: pick a stop still ahead of it.")
         st = d["stops"][k]
-        with self._lock:
-            for w in [w for w in self.watches.values() if w.device_id == device.id and w.trip_id == trip_id
-                      and w.station_id == station_id]:
-                del self.watches[w.id]
-            if sum(w.device_id == device.id for w in self.watches.values()) >= MAX_WATCHES:
-                raise ValueError(f"At most {MAX_WATCHES} stop alerts at once; cancel one first.")
-            w = Watch(id=secrets.token_hex(6), device_id=device.id, trip_id=trip_id, stop_index=k,
-                      station_id=station_id, stop_name=st["name"], created_at=now, told_delay=0,
-                      info={x: d[x] for x in ("train", "route_short", "color", "text_color", "destination")},
-                      base_eta=st["time"], eta=st["time"], last_look=now)
-            self.watches[w.id] = w
-            self._save()
+        w = self._set(Watch(id=secrets.token_hex(6), device_id=device.id, trip_id=trip_id, stop_index=k,
+                            station_id=station_id, stop_name=st["name"], created_at=now, told_delay=0,
+                            info={x: d[x] for x in ("train", "route_short", "color", "text_color", "destination")},
+                            base_eta=st["time"], eta=st["time"], last_look=now))
         log.info("Stop alert set: CTA run %s, before %s", run, st["name"])
         return w, d
 
     def remove(self, device: Device, watch_id: str) -> bool:
         with self._lock:
-            w = self.watches.get(watch_id)
-            if w is None or w.device_id != device.id:
+            try:
+                del self.watches[self._mine(device, watch_id).id]
+            except KeyError:
                 return False
-            del self.watches[watch_id]
             self._save()
         return True
 
@@ -575,14 +496,14 @@ class StopAlerts:
         out = {"id": w.id, "trip_id": w.trip_id, "stop_index": w.stop_index, "station_id": w.station_id,
                "stop_name": w.stop_name, "created_at": w.created_at, "sent": list(w.sent),
                "last_error": w.last_error, "train": None, "route_short": None, "color": None, "text_color": None,
-               "eta": None, "custom": w.custom,
-               "settings": self.settings_view(self.effective(w, device)) if device else None}
+               "eta": None, "custom": bool(w.own),
+               "settings": {**self.settings_view(device), **w.own} if device else None}
         if w.cta:
             out.update({k: v for k, v in (w.info or {}).items() if k != "destination"}, eta=w.eta, system="cta")
             return out
         try:
             d = self.tracker.trip_detail(w.trip_id, now)
-            out.update(train=d["train"], route_short=d["route_short"], color=d["color"], text_color=d["text_color"],
+            out.update({k: d[k] for k in ("train", "route_short", "color", "text_color")},
                        eta=d["stops"][w.stop_index]["time"])
         except (KeyError, IndexError):
             pass
@@ -592,23 +513,22 @@ class StopAlerts:
         mine = [w for w in self.watches.values() if w.device_id == device.id]
         return [self.view(w, now) for w in sorted(mine, key=lambda w: w.created_at)]
 
-    # -- watching -----------------------------------------------------------------------
+    # -- what to say --------------------------------------------------------------------
     def confirmation(self, w: Watch, device: Device, now: float | None = None,
                      d: dict | None = None) -> tuple[str, str]:
         """The notification sent when an alert is set: which train, which stop, when,
         and which alerts will follow. Also shows the ntfy subscription works.
         `d`: the train's detail when already at hand (CTA)."""
-        device = self.effective(w, device)
+        device = replace(device, **w.own)
         d = self.tracker.trip_detail(w.trip_id, now) if d is None else d
         st = d["stops"][w.stop_index]
-        train = self._train(d)
         line = f" ({d['route_short']})" if d.get("route_short") else ""
         coming = []
-        prev = d["stops"][w.stop_index - 1]["name"] if w.stop_index > 0 else None
         if "stops" in device.alerts and device.stops > 1:
             coming.append(f"from {device.stops} stops out, as it leaves each stop")
         elif "previous" in device.alerts or "stops" in device.alerts:
-            coming.append(f"when it leaves {prev}" if prev else "as it heads there")
+            coming.append(f"when it leaves {d['stops'][w.stop_index - 1]['name']}" if w.stop_index > 0
+                          else "as it heads there")
         if "minutes" in device.alerts:
             coming.append(f"{device.minutes} min before")
         if "arrived" in device.alerts:
@@ -616,8 +536,8 @@ class StopAlerts:
         listed = coming[0] if len(coming) == 1 else ", ".join(coming[:-1]) + " and " + coming[-1]
         also = f" You'll also hear if it gets {DELAY_STEP // 60}+ min later." if device.delays else ""
         return (f"Alert set: {st['name']}",
-                f"{train}{line} to {d['destination'] or d['stops'][-1]['name']}, due at {st['name']} "
-                f"about {self._fmt(st['time'])}. You'll be alerted {listed}.{also}")
+                f"{self._train(d)}{line} to {d['destination'] or d['stops'][-1]['name']}, due at {st['name']} "
+                f"about {self.clock(st['time'])}. You'll be alerted {listed}.{also}")
 
     @staticmethod
     def _train(d: dict) -> str:
@@ -625,7 +545,7 @@ class StopAlerts:
             return f"Run #{d['train']}"
         return f"Train #{d['train']}" if d["train"] else "Your train"
 
-    def _fmt(self, t: float) -> str:
+    def clock(self, t: float) -> str:
         tz = self.tracker.static.tz if self.tracker.static else CHICAGO
         return datetime.fromtimestamp(t, tz).strftime("%I:%M %p").lstrip("0")
 
@@ -639,21 +559,6 @@ class StopAlerts:
             return "estimated from Metra GPS"
         return "timetable only: no live data for this train, so it may be off"
 
-    def vehicles_by_trip(self) -> dict:
-        """Metra's latest raw vehicle reports, by the schedule's trip id."""
-        s = self.tracker.static
-        out: dict = {}
-        if not s:
-            return out
-        for v in self.tracker.rt.vehicles:
-            if v.trip is None:
-                continue
-            trip_id = s.resolve_trip(v.trip.trip_id, v.trip.route_id, v.trip.start_time,
-                                     v.trip.start_date, v.trip.direction_id)
-            if trip_id:
-                out[trip_id] = v
-        return out
-
     def arrival(self, w: Watch, d: dict, now: float, vehicle) -> str | None:
         """Whether Metra's data shows the train at the watched station now, and how:
         "stopped" (Metra reports it stopped there), "near" (its GPS fix is within
@@ -662,12 +567,13 @@ class StopAlerts:
         st = d["stops"][w.stop_index]
         s = self.tracker.static
         if vehicle is not None and s is not None:
-            fresh = not vehicle.timestamp or now - vehicle.timestamp <= ARRIVE_FIX_AGE
-            if fresh and vehicle.status == 1 and vehicle.stop_id and (
+            if vehicle.timestamp and now - vehicle.timestamp > ARRIVE_FIX_AGE:
+                return None
+            if vehicle.status == 1 and vehicle.stop_id and (  # VehicleStopStatus STOPPED_AT
                     vehicle.stop_id == st["stop_id"] or self.tracker._station_of(vehicle.stop_id) == w.station_id):
-                return "stopped"  # VehicleStopStatus STOPPED_AT
+                return "stopped"
             place = s.stops.get(st["stop_id"])
-            if (fresh and place and not st["passed"]
+            if (place and not st["passed"]
                     and distance_m(vehicle.lat, vehicle.lon, place["lat"], place["lon"]) <= ARRIVE_RADIUS):
                 return "near"
             return None
@@ -678,8 +584,7 @@ class StopAlerts:
     def due(self, w: Watch, d: dict, now: float, device: Device,
             arrived: str | None = None) -> tuple[list[str], str, str] | None:
         """What to send for this watch now: (kinds, title, message), or None.
-        `arrived` is what arrival() found. Pure: no side effects, so it can be
-        tested on its own."""
+        `arrived` is what arrival() found."""
         k = w.stop_index
         st = d["stops"][k]
         train = self._train(d)
@@ -703,36 +608,37 @@ class StopAlerts:
             return None
         kinds = []
         togo = self.stops_to_go(d, k)
+        # The countdown only goes down, and a missed step isn't sent late.
+        fewest_sent = min((int(s.split(":", 1)[1]) for s in w.sent if s.startswith("stops:")), default=device.stops + 1)
+        count = "stops" in want and togo is not None and togo <= device.stops and togo < fewest_sent
         if "previous" in want and togo == 1 and "previous" not in w.sent:
             kinds.append("previous")
-        if "stops" in want and togo and togo <= device.stops and togo < self._fewest_stops_sent(w):
+        if count:
             kinds.append(f"stops:{togo}")
-            if togo == 1 and "previous" not in w.sent and "previous" not in kinds:
+            if togo == 1 and "previous" not in w.sent + kinds:
                 kinds.append("previous")  # "next stop is yours" is the same news
         mins_left = (st["time"] - now) / 60
-        close = "minutes" in want and not st["passed"] and mins_left <= device.minutes
-        if close and "minutes" not in w.sent:
+        if "minutes" in want and not st["passed"] and mins_left <= device.minutes and "minutes" not in w.sent:
             kinds.append("minutes")
         if not kinds:
             return None
-        # Both at once (e.g. the previous stop is only 2 minutes out): one notification, not two.
+        # Several at once (e.g. the previous stop is only 2 minutes out): one notification.
         mins = max(0, round(mins_left))
         when = "now" if mins == 0 else f"in about {mins} min"
         delay = d.get("delay")
         late = f", {round(delay / 60)} min late" if delay and delay >= 60 and not d.get("cta") else ""
-        if "previous" in kinds:
-            title = f"Next stop: {st['name']}"
-            left_at = f"has left {d['stops'][d['next_index'] - 1]['name']}" if d["next_index"] > 0 else "is on its way"
-            body = f"{train} {left_at}. {st['name']} {when} ({self._fmt(st['time'])}{late})."
-        elif togo and f"stops:{togo}" in kinds:
-            nxt = d["stops"][d["next_index"]]["name"]
-            left = d["stops"][d["next_index"] - 1]["name"] if d["next_index"] > 0 else None
-            title = f"{togo} stops to {st['name']}"
-            body = (f"{train} {'has left ' + left if left else 'is on its way'}. Next: {nxt}. "
-                    f"{st['name']} {when} ({self._fmt(st['time'])}{late}).")
-        else:
+        at = f"{self.clock(st['time'])}{late}"
+        if kinds == ["minutes"]:
             title = f"{st['name']} {when}"
-            body = f"{train} arrives at {st['name']} about {self._fmt(st['time'])}{late}."
+            body = f"{train} arrives at {st['name']} about {at}."
+        else:
+            i = d["next_index"]
+            left = f"has left {d['stops'][i - 1]['name']}" if i > 0 else "is on its way"
+            if "previous" in kinds:
+                title, following = f"Next stop: {st['name']}", ""
+            else:
+                title, following = f"{togo} stops to {st['name']}", f" Next: {d['stops'][i]['name']}."
+            body = f"{train} {left}.{following} {st['name']} {when} ({at})."
         return kinds, title, f"{body} Time: {self._source(d)}."
 
     @staticmethod
@@ -745,13 +651,6 @@ class StopAlerts:
         return sum(not st["skipped"] for st in d["stops"][i:k + 1]) or None
 
     @staticmethod
-    def _fewest_stops_sent(w: Watch) -> int:
-        """The lowest "stops to go" already sent for this watch (a big number if none):
-        the countdown only goes down, and a missed step isn't sent late."""
-        counts = [int(s.split(":", 1)[1]) for s in w.sent if s.startswith("stops:")]
-        return min(counts, default=MAX_STOPS + 1000)
-
-    @staticmethod
     def _live_delay(d: dict) -> int | None:
         """The train's delay by live data (s), or None with no live data or no delay."""
         if not (d["live"] or d["tracking"]) or d.get("delay") is None:
@@ -762,73 +661,83 @@ class StopAlerts:
         """A delay update for this watch, if the train is now DELAY_STEP or more
         later (or earlier) than when last told: (new delay, title, message)."""
         st = d["stops"][w.stop_index]
-        if d["cancelled"] or st["passed"] or st["skipped"]:
-            return None
         delay = self._live_delay(d)
-        if delay is None:
-            return None
         was = w.told_delay or 0
-        if abs(delay - was) < DELAY_STEP:
+        if d["cancelled"] or st["passed"] or st["skipped"] or delay is None or abs(delay - was) < DELAY_STEP:
             return None
         train = self._train(d)
+        before = f"timetable {self.clock(st['scheduled'])}"
+        mins, was_mins = round(delay / 60), round(was / 60)
         if d.get("cta"):
             later = round((delay - was) / 60)
             title = f"{train} now due {abs(later)} min {'later' if later > 0 else 'sooner'}"
-            body = (f"Due at {st['name']} about {self._fmt(st['time'])} "
-                    f"(was {self._fmt(st['time'] - (delay - was))}). Time: {self._source(d)}.")
-            return delay, title, body
-        mins, was_mins = round(delay / 60), round(was / 60)
-        if mins >= 1:
-            title = f"{train} now {mins} min late"
-            if was_mins >= 1:
-                title += f" (was {was_mins})"
+            before = f"was {self.clock(st['time'] - (delay - was))}"
+        elif mins >= 1:
+            title = f"{train} now {mins} min late" + (f" (was {was_mins})" if was_mins >= 1 else "")
         else:
             title = f"{train} back on time"
-        body = (f"Due at {st['name']} about {self._fmt(st['time'])} "
-                f"(timetable {self._fmt(st['scheduled'])}). Time: {self._source(d)}.")
-        return delay, title, body
-
-    def station_news(self, w: Watch, device: Device, alerts: list[dict]) -> list[tuple[str, str, str]]:
-        """Metra alerts naming this watch's station that the device hasn't been
-        told about: (key, title, message). The key is shared with Line news, so
-        an alert at a stop that is also home or work is only sent once."""
-        if w.cta or not w.station_id:
-            return []
-        out = []
-        for a in alerts:
-            key = f"alert:{a['id']}"
-            if w.station_id in a.get("station_ids", ()) and key not in device.news_sent:
-                out.append((key, *station_alert_text(self.tracker, w.station_id, a)))
-        return out
-
-    async def _send_station_news(self, w: Watch, device: Device, alerts: list[dict], now: float) -> bool:
-        """Send station_news for a watch. Returns whether the device changed."""
-        assert self.notifier is not None
-        changed = False
-        for key, sent_at in list(device.news_sent.items()):
-            if key.startswith("alert:") and now - sent_at > NEWS_KEEP:
-                del device.news_sent[key]
-                changed = True
-        for key, title, message in self.station_news(w, device, alerts):
-            try:
-                await self.notifier.send(self.address(device), title, message, tags=("warning",))
-            except Exception as exc:  # noqa: BLE001  (not marked sent: tried again next check)
-                log.warning("Stop alert for %s: station alert not sent: %s", w.stop_name, str(exc) or exc.__class__.__name__)
-                continue
-            log.info("Stop alert sent: %s", title)
-            device.news_sent[key] = now
-            changed = True
-        return changed
+        return delay, title, (f"Due at {st['name']} about {self.clock(st['time'])} ({before}). "
+                              f"Time: {self._source(d)}.")
 
     def finished(self, w: Watch, d: dict, now: float) -> bool:
         st = d["stops"][w.stop_index]
         return (st["passed"] or now > st["time"] + 20 * 60
                 or (not d["running"] and d["stops"][-1]["time"] < now))
 
+    # -- sending ------------------------------------------------------------------------
+    async def send(self, device: Device, title: str, message: str, tag: str, urgent: bool = True) -> None:
+        """Send to this device's Home Assistant notify service, or its ntfy topic."""
+        assert self.notifier is not None
+        home_assistant = self.notifier.channel == HomeAssistantNotifier.channel
+        to = (device.ha_service or "") if home_assistant else device.topic
+        await self.notifier.send(to, title, message, tags=(tag,), urgent=urgent)
+
+    async def deliver(self, what: str, device: Device, title: str, message: str, tag: str,
+                      urgent: bool = True) -> str | None:
+        """Send and log it. Returns the error if it didn't go."""
+        try:
+            await self.send(device, title, message, tag, urgent)
+        except Exception as exc:  # noqa: BLE001  (any failure: the caller tries again later)
+            error = str(exc) or exc.__class__.__name__
+            log.warning("%s not sent (%s): %s", what, title, error)
+            return error
+        log.info("%s sent: %s", what, title)
+        return None
+
+    @staticmethod
+    def forget_old_news(device: Device, now: float) -> bool:
+        """Drop what was sent over NEWS_KEEP ago. Returns whether there was any."""
+        old = [key for key, sent_at in device.news_sent.items() if now - sent_at > NEWS_KEEP]
+        for key in old:
+            del device.news_sent[key]
+        return bool(old)
+
+    # -- watching -----------------------------------------------------------------------
+    def vehicles_by_trip(self) -> dict:
+        """Metra's latest raw vehicle reports, by the schedule's trip id."""
+        return {trip_id: v for v in self.tracker.rt.vehicles if (trip_id := self.tracker.static_trip(v.trip))}
+
+    async def _send_station_news(self, w: Watch, device: Device, alerts: list[dict], now: float) -> bool:
+        """Send the Metra alerts naming this watch's station that the device hasn't
+        been told about. Their keys are shared with Line news, so an alert at a stop
+        that is also home or work is only sent once. Returns whether the device changed."""
+        changed = self.forget_old_news(device, now)
+        station_id = w.station_id or ""
+        for a in alerts:
+            key = f"alert:{a['id']}"
+            if station_id not in a["station_ids"] or key in device.news_sent:
+                continue
+            title, message = station_alert_text(self.tracker, station_id, a)
+            if await self.deliver("Station alert", device, title, message, "warning") is None:
+                device.news_sent[key] = now
+                changed = True
+        return changed
+
     async def check(self, now: float | None = None) -> None:
         """Look at every watched train once; send what's due; drop what's done."""
         now = time.time() if now is None else now
-        changed = False
+        with self._lock:
+            before = [asdict(w) for w in self.watches.values()]
         metra = self.tracker.static is not None
         vehicles = self.vehicles_by_trip() if metra and any(not w.cta for w in self.watches.values()) else {}
         # A train with alerts at several stops gets one delay update, from its first such stop
@@ -837,98 +746,75 @@ class StopAlerts:
         station_alerts: list[dict] | None = None  # Metra's alerts, looked up once per check
         devices_changed = False
         for w in sorted(self.watches.values(), key=lambda w: (w.device_id, w.trip_id, w.stop_index)):
-            device = self.devices.get(w.device_id)
-            if w.cta and now - w.last_look < CTA_EVERY - 1:
-                continue  # Train Tracker is asked about a CTA train every CTA_EVERY seconds
-            if not w.cta and not metra:
+            if (now - w.last_look < CTA_EVERY - 1) if w.cta else not metra:
                 continue
             try:
+                device = self.devices.get(w.device_id)
                 if device is None:
                     raise KeyError("the device was forgotten")
                 if now - w.created_at > GIVE_UP_AFTER:
                     raise KeyError("it was set too long ago")
-                if w.cta:
-                    d = await self._cta_state(w, now)
-                    changed = True
-                    if d is None:
-                        continue
-                else:
-                    d = self.tracker.trip_detail(w.trip_id, now)
-                    if d["stops"][w.stop_index]["station_id"] != w.station_id:
-                        raise KeyError("the schedule changed")
+                d = await self._cta_state(w, now) if w.cta else self.tracker.trip_detail(w.trip_id, now)
+                if d is None:
+                    continue
+                if not w.cta and d["stops"][w.stop_index]["station_id"] != w.station_id:
+                    raise KeyError("the schedule changed")
             except (KeyError, IndexError) as exc:
                 log.info("Stop alert for %s dropped: %s", w.stop_name, exc)
                 self.watches.pop(w.id, None)
-                changed = True
                 continue
             if not w.cta and w.station_id and self.notifier and not self.finished(w, d, now):
                 if station_alerts is None:
-                    station_alerts = [a for a in self.tracker.alerts(now) if a.get("station_ids")]
+                    station_alerts = [a for a in self.tracker.alerts(now) if a["station_ids"]]
                 if station_alerts and await self._send_station_news(w, device, station_alerts, now):
                     devices_changed = True
-            device = self.effective(w, device)
+            device = replace(device, **w.own)
             if w.cta:
                 arrived = self.cta_arrival(w, d)
                 if arrived == "passed":
                     # Gone through the station since the last look: say so if wanted, then stop.
                     if "arrived" in device.alerts and "arrived" not in w.sent and self.notifier:
-                        try:
-                            await self.notifier.send(self.address(device), f"Now at {w.stop_name}",
-                                                     f"{self._train(d)} has reached {w.stop_name}. "
-                                                     "CTA Train Tracker shows it there.", tags=("train",))
-                        except Exception as exc:  # noqa: BLE001
-                            log.warning("Stop alert for %s not sent: %s", w.stop_name, exc)
+                        await self.deliver("Stop alert", device, f"Now at {w.stop_name}",
+                                           f"{self._train(d)} has reached {w.stop_name}. "
+                                           "CTA Train Tracker shows it there.", "train")
                     self.watches.pop(w.id, None)
                     continue
             else:
-                arrived = self.arrival(w, d, now, vehicles.get(w.trip_id)) if "arrived" in device.alerts else None
-            todo = self.due(w, d, now, device, arrived if "arrived" in device.alerts else None)
+                arrived = self.arrival(w, d, now, vehicles.get(w.trip_id))
+            todo = self.due(w, d, now, device, arrived)
             news = self.delay_news(w, d) if device.delays else None
-            told = delay_told.get((w.device_id, w.trip_id))
-            if news and told is not None:
-                w.told_delay, news = told, None  # this train's delay update is already going out
-                changed = True
+            if news and (w.device_id, w.trip_id) in delay_told:
+                w.told_delay, news = delay_told[w.device_id, w.trip_id], None  # already going out
             if news:
-                delay_told[(w.device_id, w.trip_id)] = news[0]
-            if todo and news:
-                w.told_delay = news[0]  # the alert going out gives the new time
-                changed = True
-            elif news and not todo:
-                todo = (["delay"], news[1], news[2])
+                delay_told[w.device_id, w.trip_id] = news[0]
+                if todo:
+                    w.told_delay = news[0]  # the alert going out gives the new time
+                else:
+                    todo = ["delay"], news[1], news[2]
             # Wait RETRY_AFTER only after a failed send, not after one that went.
             if todo and self.notifier and (w.last_error is None or now - w.last_try >= RETRY_AFTER):
                 kinds, title, message = todo
                 w.last_try = now
-                try:
-                    await self.notifier.send(self.address(device), title, message, tags=("train",))
-                except Exception as exc:  # noqa: BLE001  (any failure: try again later)
-                    w.last_error = str(exc) or exc.__class__.__name__
-                    log.warning("Stop alert for %s not sent: %s", w.stop_name, w.last_error)
-                else:
-                    log.info("Stop alert sent: %s", title)
-                    if kinds == ["delay"]:
-                        w.told_delay = news[0] if news else w.told_delay
+                w.last_error = await self.deliver("Stop alert", device, title, message, "train")
+                if w.last_error is None:
+                    if news and kinds == ["delay"]:
+                        w.told_delay = news[0]
                     else:
                         w.sent.extend(kinds)
-                    w.last_error = None
                     if kinds[0] in ("cancelled", "skipped"):
                         self.watches.pop(w.id, None)
-                changed = True
-            if w.id in self.watches and (("arrived" in w.sent and w.cta) or self.finished(w, d, now)):
+            if (w.cta and "arrived" in w.sent) or self.finished(w, d, now):
                 self.watches.pop(w.id, None)
-                changed = True
-        if changed or devices_changed:
-            with self._lock:
-                if changed:
-                    self._save()
-                if devices_changed:
-                    self._save_devices()
+        with self._lock:
+            if [asdict(w) for w in self.watches.values()] != before:
+                self._save()
+            if devices_changed:
+                self.save_devices()
 
     async def _cta_state(self, w: Watch, now: float) -> dict | None:
         """The CTA train now, with w.stop_index pointing at the watched station
         (or past the stops if it has gone through it). None when Train Tracker
         couldn't say this time. KeyError once the run has been missing a while."""
-        from .cta_live import TrainTrackerError
         w.last_look = now
         try:
             d = await self.cta_detail(w.trip_id[len(CTA_PREFIX):], now)
@@ -955,33 +841,15 @@ class StopAlerts:
         next stop; "passed": the station isn't among its stops ahead any more."""
         if w.stop_index >= len(d["stops"]):
             return "passed"
-        st = d["stops"][w.stop_index]
-        return "arriving" if w.stop_index == d["next_index"] and st.get("due") else None
-
-    async def _loop(self) -> None:
-        while True:
-            await asyncio.sleep(CHECK_EVERY)
-            if not self.watches:
-                continue
-            try:
-                await self.check()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("Checking stop alerts failed")
+        return "arriving" if w.stop_index == d["next_index"] and d["stops"][w.stop_index]["due"] else None
 
     async def start(self) -> None:
         if self.notifier is None and self.watches:
             log.warning("Stop alerts are saved but STOP_ALERTS is off, so none will be sent")
-        self._task = asyncio.create_task(self._loop(), name="stop-alerts")
+        self._checks.start()
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+        await self._checks.stop()
 
 
 # ---- API ----------------------------------------------------------------------------------
@@ -997,6 +865,15 @@ class AlertSettings(BaseModel):
     minutes: int | None = Field(None, ge=1, le=MAX_MINUTES)
     stops: int | None = Field(None, ge=1, le=MAX_STOPS)
     delays: bool | None = None
+
+    def values(self) -> tuple[list[str] | None, int | None, int | None, bool | None]:
+        """In the order of SETTINGS."""
+        alerts: list[str] | None = None
+        if self.alerts is not None:
+            alerts = list(self.alerts)
+        elif self.when:
+            alerts = WHEN_TO_ALERTS[self.when]
+        return alerts, self.minutes, self.stops, self.delays
 
 
 class CommuteSettings(BaseModel):
@@ -1020,7 +897,18 @@ class WatchSettings(AlertSettings):
     reset: bool = False  # back to the device's settings
 
 
-OFF = "Stop alerts are turned off on the server (STOP_ALERTS=false)."
+GONE = "No such stop alert on this device (it may have finished already)"
+
+
+@contextmanager
+def refusals(missing: str = GONE):
+    """A KeyError inside the block becomes a 404, a ValueError a 400."""
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(404, missing)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 def make_router(alerts: StopAlerts) -> APIRouter:
@@ -1041,8 +929,13 @@ def make_router(alerts: StopAlerts) -> APIRouter:
                 "sends_to": n.describe() if n else None,
                 "subscribe": n.subscribe_info(device.topic) if n else None,
                 "ha_service": device.ha_service if n and n.channel == HomeAssistantNotifier.channel else None,
-                "settings": alerts.settings_view(device), "commute": alerts.commute_view(device),
+                "settings": alerts.settings_view(device),
+                "commute": {k: getattr(device, k) for k in COMMUTE_SETTINGS},
                 "alerts": alerts.views(device), "generated_at": time.time()}
+
+    def need_notifier() -> None:
+        if alerts.notifier is None:
+            raise HTTPException(409, "Stop alerts are turned off on the server (STOP_ALERTS=false).")
 
     @r.get("/stop-alerts")
     def list_alerts(x_device_id: str | None = Header(None)):
@@ -1060,31 +953,27 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         A confirmation is sent to the device's topic straight away; `confirmation`
         says whether it went ("sent") or why not. The alert is set either way."""
         device = device_or_400(x_device_id)
-        if alerts.notifier is None:
-            raise HTTPException(409, OFF)
+        need_notifier()
         d = None
         try:
-            if body.trip_id.startswith(CTA_PREFIX):
-                if not body.station_id:
-                    raise HTTPException(422, "station_id is needed for a CTA train")
-                w, d = await alerts.add_cta(device, body.trip_id, body.station_id)
-            else:
-                if alerts.tracker.static is None:
-                    raise HTTPException(503, "Schedule not loaded yet")
-                if body.stop_index is None:
-                    raise HTTPException(422, "stop_index is needed for a Metra train")
-                w = alerts.add(device, body.trip_id, body.stop_index)
-        except KeyError:
-            raise HTTPException(404, f"Unknown train {body.trip_id!r} (or it isn't running now)")
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            with refusals(f"Unknown train {body.trip_id!r} (or it isn't running now)"):
+                if body.trip_id.startswith(CTA_PREFIX):
+                    if not body.station_id:
+                        raise HTTPException(422, "station_id is needed for a CTA train")
+                    w, d = await alerts.add_cta(device, body.trip_id, body.station_id)
+                else:
+                    if alerts.tracker.static is None:
+                        raise HTTPException(503, "Schedule not loaded yet")
+                    if body.stop_index is None:
+                        raise HTTPException(422, "stop_index is needed for a Metra train")
+                    w = alerts.add(device, body.trip_id, body.stop_index)
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001  (Train Tracker unreachable)
             raise HTTPException(503, f"Couldn't look up the train: {exc}")
         try:
             title, message = alerts.confirmation(w, device, d=d)
-            await alerts.notifier.send(alerts.address(device), title, message, tags=("bell",), urgent=False)
+            await alerts.send(device, title, message, "bell", urgent=False)
             confirmation = "sent"
         except Exception as exc:  # noqa: BLE001  (the alert is set; only the confirmation failed)
             confirmation = str(exc) or exc.__class__.__name__
@@ -1095,7 +984,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
     def remove_alert(watch_id: str, x_device_id: str | None = Header(None)):
         device = device_or_400(x_device_id)
         if not alerts.remove(device, watch_id):
-            raise HTTPException(404, "No such stop alert on this device (it may have finished already)")
+            raise HTTPException(404, GONE)
         return _json(state(device))
 
     @r.put("/stop-alerts/settings")
@@ -1105,12 +994,8 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         again at every stop after), `minutes` (`minutes` before your stop, 1-30)
         and `arrived` (Metra's data shows the train at your station)."""
         device = device_or_400(x_device_id)
-        chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
-        try:
-            alerts.update_settings(device, list(chosen) if chosen is not None else None, body.minutes, body.stops,
-                                   body.delays)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+        with refusals():
+            alerts.update_settings(device, *body.values())
         return _json(state(device))
 
     @r.put("/stop-alerts/commute")
@@ -1134,7 +1019,7 @@ def make_router(alerts: StopAlerts) -> APIRouter:
             elif value is None:
                 continue
             changes[key] = value
-        alerts.update_commute(device, changes)
+        alerts.update_device(device, **changes)
         return _json(state(device))
 
     @r.get("/stop-alerts/notify-services")
@@ -1156,10 +1041,8 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         """With Home Assistant: this device's notify service, e.g. "mobile_app_pixel_8"
         (null clears it)."""
         device = device_or_400(x_device_id)
-        try:
+        with refusals():
             alerts.set_ha_service(device, body.service)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
         return _json(state(device))
 
     @r.put("/stop-alerts/{watch_id}")
@@ -1168,14 +1051,8 @@ def make_router(alerts: StopAlerts) -> APIRouter:
         `minutes`, `stops`, `delays` (as for /stop-alerts/settings). `reset`: back
         to the device's settings."""
         device = device_or_400(x_device_id)
-        chosen = body.alerts if body.alerts is not None else (WHEN_TO_ALERTS[body.when] if body.when else None)
-        try:
-            alerts.update_watch(device, watch_id, list(chosen) if chosen is not None else None, body.minutes,
-                                body.stops, body.delays, body.reset)
-        except KeyError:
-            raise HTTPException(404, "No such stop alert on this device (it may have finished already)")
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+        with refusals():
+            alerts.update_watch(device, watch_id, *body.values(), body.reset)
         return _json(state(device))
 
     @r.post("/stop-alerts/new-topic")
@@ -1188,11 +1065,10 @@ def make_router(alerts: StopAlerts) -> APIRouter:
     async def test_alert(x_device_id: str | None = Header(None)):
         """Send a test notification to this device's topic now."""
         device = device_or_400(x_device_id)
-        if alerts.notifier is None:
-            raise HTTPException(409, OFF)
+        need_notifier()
         try:
-            await alerts.notifier.send(alerts.address(device), "Next Stop test", "Stop alerts will arrive like this.",
-                                       tags=("white_check_mark",), urgent=False)
+            await alerts.send(device, "Next Stop test", "Stop alerts will arrive like this.",
+                              "white_check_mark", urgent=False)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"Couldn't send it: {exc}")
         return _json({"sent": True})
