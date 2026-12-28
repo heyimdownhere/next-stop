@@ -135,9 +135,8 @@ button { font: inherit; color: inherit; }
 .home-btn svg { width: 13px; height: 13px; fill: currentColor; }
 .home-btn:hover { color: var(--text); border-color: var(--accent); }
 .home-btn.is-home { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
-.dep .final, .dep .arrive { font-size: 12px; color: var(--muted); }
-.dep .final { margin-top: 2px; }
-.dep .final b, .dep .arrive b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.dep .final { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.dep .final b { color: var(--text); font-weight: 600; white-space: nowrap; }
 .dep .hist { font-size: 11px; color: var(--muted); margin-top: 3px; }
 .dep .hist .part { white-space: nowrap; }
 .dep .hist .good { color: var(--live); font-weight: 700; }
@@ -177,7 +176,6 @@ button { font: inherit; color: inherit; }
 .board-title-row h2 { flex: 1; min-width: 0; }
 .board-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .board-actions #board-updated { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.board-actions:not(:has(button:not([hidden]))) #board-updated { margin-left: 0; }
 .board-head h2 { font-size: 18px; line-height: 1.25; margin: 0; }
 .board-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .dep {
@@ -575,8 +573,6 @@ body.map-only .map-wrap { flex: 1; height: auto; min-height: 0; }
 .lc-pill.late b { color: var(--late); }
 .lc-pill.cancelled { text-decoration: line-through; color: var(--muted); }
 
-.title-line { font-size: 15px; font-weight: 600; color: var(--muted); white-space: nowrap; }
-.title-line .chip { vertical-align: 3px; }
 @media (hover: hover) {
   .lc-next:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
   .lc-pill:hover { border-color: var(--accent); }
@@ -768,11 +764,9 @@ body.tt-station-mode .picker-field:has(#dest-input),
 body.tt-station-mode .hide-pickers { display: none; }
 .lt-row.next { background: color-mix(in srgb, var(--accent) 10%, var(--panel-2)); }
 .lt-time .was { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
-.lt-name .chip + .chip { margin-left: -4px; }
 
 #board-tag { margin-left: 2px; }
 .dep .arr-head { font-weight: 600; }
-.dep .arr-head s.was { font-weight: 400; font-size: 12px; color: var(--muted); }
 .dep .arr-head .trip { font-weight: 500; font-size: 13px; color: var(--muted); }
 .lt-hero:has(.lt-sub-only) { padding: 7px 12px; }
 .lt-sub-only { margin-top: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -872,7 +866,6 @@ body.cta-line-mode #cta-picker, body.cta-line-mode .board-head { display: none !
 body.sys-cta.tt-station-mode #cta-picker .picker-field:has(#cta-to) { display: none; }
 #board-title .arrow { color: var(--muted); font-weight: 600; }
 .cta-lc .lc-in b { font-size: 26px; }
-.cta-lc .lc-dest small { font-weight: 500; }
 .lc-pill.selected { outline: 2px solid var(--accent); }
 .lc.selected { box-shadow: 0 0 0 2px var(--accent); }
 .cta-hist { margin: 8px 2px 0; font-size: 12px; color: var(--muted); }
@@ -962,7 +955,6 @@ body.sys-cta.tt-station-mode #cta-picker .picker-field:has(#cta-to) { display: n
 @media (min-width: 821px) { .sch-bar { flex-direction: row; flex-wrap: wrap; } .sch-bar > * { flex: 1 1 260px; } .sch-grid .sn { width: 170px; min-width: 170px; max-width: 170px; } }
 .lt-full { margin-top: 8px; min-height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .lt-full:hover { border-color: var(--accent); }
-body.sys-cta .lt-full { display: none; }
 
 /* stop alerts: the bell next to each stop in a train's list, and the settings card */
 .ts-bell {
