@@ -7,7 +7,6 @@
   const DEST_KEY = "metra.dest";
   const TAB_KEY = "metra.tab";
   const VIEW_KEY = "metra.view";
-  const DISMISSED_KEY = "metra.alerts.dismissed";
 
   const state = {
     tz: "America/Chicago",
@@ -22,31 +21,32 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  // Wall display (/?kiosk, set up in index.html): the board for the commute
-  // leg of the moment, in large type, with no map, boxes or buttons.
+  // Wall display (/?kiosk, set up in index.html): the commute board in large type, with no map, boxes or buttons.
   const KIOSK = document.documentElement.classList.contains("kiosk");
 
   // ---------- motion: one set of helpers so everything moves the same way ----------
   const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Start a CSS animation class again from the beginning.
+  function replay(el, cls) {
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+  }
+  function playOnce(el, cls) {
+    replay(el, cls);
+    el.addEventListener("animationend", () => el.classList.remove(cls), { once: true });
+  }
   // Show an element with its enter animation (see .anim-enter in style.css).
   function enter(el) {
-    if (!el) return;
-    const wasHidden = el.hidden;
-    const wasLeaving = el.classList.contains("anim-leave");
+    const wasShown = !el.hidden && !el.classList.contains("anim-leave");
     el._animToken = (el._animToken || 0) + 1;  // cancels a leave() still in progress
     el.hidden = false;
     el.classList.remove("anim-leave");
-    if (!wasHidden && !wasLeaving) return;
-    if (reduceMotion()) return;
-    el.classList.remove("anim-enter");
-    void el.offsetWidth;  // restart the animation
-    el.classList.add("anim-enter");
-    el.addEventListener("animationend", () => el.classList.remove("anim-enter"), { once: true });
+    if (!wasShown && !reduceMotion()) playOnce(el, "anim-enter");
   }
   // Hide an element after its leave animation; `done` runs once it's hidden.
-  function leave(el, done) {
-    if (!el) return;
-    if (el.hidden || reduceMotion()) { el.hidden = true; if (done) done(); return; }
+  function leave(el, done = () => {}) {
+    if (el.hidden || reduceMotion()) { el.hidden = true; done(); return; }
     let finished = false;
     const token = el._animToken = (el._animToken || 0) + 1;
     const fin = () => {
@@ -54,7 +54,7 @@
       finished = true;
       el.classList.remove("anim-leave");
       el.hidden = true;
-      if (done) done();
+      done();
     };
     el.classList.remove("anim-enter");
     el.classList.add("anim-leave");
@@ -63,17 +63,15 @@
   }
   // Fade/slide a list's items in one after another (only when the view changes).
   function staggerIn(container) {
-    if (!container || reduceMotion()) return;
+    if (reduceMotion()) return;
     [...container.children].forEach((c, i) => c.style.setProperty("--i", String(Math.min(i, 10))));
-    container.classList.remove("list-enter");
-    void container.offsetWidth;
-    container.classList.add("list-enter");
+    replay(container, "list-enter");
     clearTimeout(container._animT);
     container._animT = setTimeout(() => container.classList.remove("list-enter"), 700);
   }
   // A short message at the bottom of the screen.
   function toast(text) {
-    let el = document.getElementById("toast");
+    let el = $("toast");
     if (!el) {
       el = document.createElement("div");
       el.id = "toast"; el.className = "toast"; el.setAttribute("role", "status"); el.hidden = true;
@@ -85,11 +83,7 @@
     el._t = setTimeout(() => leave(el), 4000);
   }
   function fadeIn(el) {
-    if (!el || reduceMotion()) return;
-    el.classList.remove("fade-in");
-    void el.offsetWidth;
-    el.classList.add("fade-in");
-    el.addEventListener("animationend", () => el.classList.remove("fade-in"), { once: true });
+    if (!reduceMotion()) playOnce(el, "fade-in");
   }
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // Only http(s) links from the transit agencies' alerts become links.
@@ -97,7 +91,6 @@
 
   // Changing settings. If the server has an ADMIN_TOKEN, ask for it once and keep it on this device.
   const TOKEN_KEY = "nextstop.adminToken";
-  const putJson = (path, values) => sendJson("PUT", path, values);
   async function sendJson(method, path, values, extraHeaders) {
     const send = () => fetch(path, {
       method,
@@ -111,6 +104,12 @@
     }
     if (r.status === 401) localStorage.removeItem(TOKEN_KEY);
     return r;
+  }
+  // Save a system's commute settings; gives back all of them as the server now has them.
+  async function saveSettings(path, values) {
+    const r = await sendJson("PUT", path, values);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+    return r.json();
   }
 
   // Live answers skip the browser's cache. The ones that only change with the
@@ -133,6 +132,14 @@
     return data;
   }
 
+  // The status pill at the top. kinds: "live" and/or "warn".
+  function setPill(text, title, ...kinds) {
+    const pill = $("mode-pill");
+    for (const k of ["live", "warn"]) pill.classList.toggle(k, kinds.includes(k));
+    pill.textContent = text;
+    pill.title = title;
+  }
+
   // ---------- offline: the last board, saved on this phone ----------
   state.savedAt = null;  // ms: when the oldest saved answer on screen was saved; null when online
   function setOffline(savedAt) {
@@ -147,11 +154,7 @@
       const at = state.savedAt / 1000;
       const when = Date.now() / 1000 - at > 12 * 3600 ? fmtDateTime(at) : fmtTime(at);
       el.textContent = `No connection. Showing trains saved at ${when}; times may have changed.`;
-      const pill = $("mode-pill");
-      pill.classList.remove("live");
-      pill.classList.add("warn");
-      pill.textContent = "Offline";
-      pill.title = `No connection to the server. Saved at ${when}.`;
+      setPill("Offline", `No connection to the server. Saved at ${when}.`, "warn");
     } else if (state.status) {
       refreshStatus();  // back online: the pill says Live again
     }
@@ -169,28 +172,24 @@
   }
   const serverNow = () => Date.now() / 1000 + (state.clockOffset || 0);
 
-  // ---------- Metra data statement (license: shown with the data) ----------
-  // "When Metra last updated this data" + "not sponsored, affiliated, or operated by Metra".
-  let dateTimeFmt = null;
-  function fmtDateTime(epoch) {
-    if (!dateTimeFmt) dateTimeFmt = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: state.tz });
-    return dateTimeFmt.format(new Date(epoch * 1000));
+  // Made once per time zone: making a formatter is slow.
+  let formats = {};
+  function format(name, opts, epoch) {
+    formats[name] ??= new Intl.DateTimeFormat([], { ...opts, timeZone: state.tz });
+    return formats[name].format(new Date(epoch * 1000));
   }
+  const fmtTime = (epoch) => format("time", { hour: "numeric", minute: "2-digit" }, epoch);
+  const fmtDateTime = (epoch) => format("dateTime", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }, epoch);
+
+  // Metra's license: its data is shown with when Metra last updated it, and this disclaimer.
   const DISCLAIMER = "Not sponsored, affiliated, or operated by Metra.";
-  function dataStatement(asOf, what) {
-    const a = asOf || {};
-    const when = a.realtime_updated ? `Metra ${what} data last updated ${fmtDateTime(a.realtime_updated)}.`
-      : a.schedule_published ? `Metra schedule data published ${a.schedule_published}.`
+  function dataStatement(asOf) {
+    const when = asOf.realtime_updated ? `Metra train data last updated ${fmtDateTime(asOf.realtime_updated)}.`
+      : asOf.schedule_published ? `Metra schedule data published ${asOf.schedule_published}.`
       : "Data from Metra.";
-    return `${when} Not sponsored, affiliated, or operated by Metra.`;
+    return `${when} ${DISCLAIMER}`;
   }
 
-  // ---------- formatting ----------
-  let timeFmt = null;
-  function fmtTime(epoch) {
-    if (!timeFmt) timeFmt = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit", timeZone: state.tz });
-    return timeFmt.format(new Date(epoch * 1000));
-  }
   // "10:26 AM" with a smaller AM/PM, kept on one line.
   function bigTime(epoch) {
     const t = fmtTime(epoch);
@@ -199,18 +198,19 @@
   }
   // Metra counts a train as on time if it's less than 6 minutes late:
   // amber for 1-5 min, red from 6.
+  function delayClass(delay) {
+    if (delay == null) return "sched";
+    const m = Math.round(delay / 60);
+    return m >= 6 ? "late" : m >= 1 ? "minor" : m <= -1 ? "early" : "ontime";
+  }
   function delayHtml(delay, approx) {
     if (delay == null) return "";
     const m = Math.round(delay / 60);
-    const pre = approx ? "~" : "";
-    if (m >= 6) return `<span class="delay late">${pre}${m} min late</span>`;
-    if (m >= 1) return `<span class="delay minor">${pre}${m} min late</span>`;
-    if (m <= -1) return `<span class="delay early">${-m} min early</span>`;
-    return `<span class="delay ontime">On time</span>`;
+    const text = m >= 1 ? `${approx ? "~" : ""}${m} min late` : m <= -1 ? `${-m} min early` : "On time";
+    return `<span class="delay ${delayClass(delay)}">${text}</span>`;
   }
-  function chip(short, color, text) {
-    return `<span class="chip" style="background:${esc(color)};color:${esc(text)}">${esc(short)}</span>`;
-  }
+  const chip = (short, color, text) => `<span class="chip" style="background:${esc(color)};color:${esc(text)}">${esc(short)}</span>`;
+  const routeChip = (r) => chip(r.route_short, r.color, r.text_color);
   function ago(epoch) {
     const s = Math.max(0, Math.round(serverNow() - epoch));
     return s < 60 ? `${s}s ago` : `${Math.round(s / 60)} min ago`;
@@ -232,6 +232,8 @@
   });
 
   // ---------- map ----------
+  const popupHtml = (title, rows, foot) =>
+    `<div class="popup"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}</div>`;
   function trainPopup(t) {
     const title = `${chip(t.route_short || "?", t.color, t.text_color)} ${esc(t.route_name || "Metra")}`;
     const rows = [];
@@ -245,16 +247,13 @@
     if (t.delay_reason) rows.push(["Reason", esc(t.delay_reason)]);
     if (t.timestamp) rows.push(["Updated", ago(t.timestamp)]);
     if (t.snapped_m >= 5) rows.push(["Map spot", `<span class="muted">Drawn on the track line. Metra's GPS put it ${t.snapped_m} m away.</span>`]);
-    // Is this train on the board you're looking at?
     const d = state.departures;
     const row = d && t.trip_id && (d.departures || []).find((r) => r.trip_id === t.trip_id);
-    const from = d && d.station ? d.station.name : "";
-    const foot = row && row.skipped
-      ? `<div class="popup-board"><span>Skips ${esc(from)} (was due <b>${esc(fmtTime(row.time))}</b>)</span></div>`
-      : row
-      ? `<div class="popup-board"><span>Leaves ${esc(from)} <b>${esc(fmtTime(row.time))}</b></span></div>`
-      : (from ? `<div class="popup-board muted">Not in the ${esc(from)} list</div>` : "");
-    return `<div class="popup"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}</div>`;
+    const from = esc(d && d.station ? d.station.name : "");
+    const at = row && `<b>${esc(fmtTime(row.time))}</b>`;
+    const foot = row ? `<div class="popup-board"><span>${row.skipped ? `Skips ${from} (was due ${at})` : `Leaves ${from} ${at}`}</span></div>`
+      : from ? `<div class="popup-board muted">Not in the ${from} list</div>` : "";
+    return popupHtml(title, rows, foot);
   }
 
   // Made (and MapLibre downloaded) only once the map is about to be seen: see lazyMap in map.js.
@@ -281,10 +280,16 @@
   });
 
   // ---------- Map tab: header with line chips, and a card for the focused line ----------
-  function mapRoutes() {
-    if (CTA.active()) return CTA.routes();
-    const routes = ((state.status && state.status.routes) || []).slice();
-    return routes.sort((a, b) => String(a.short_name).localeCompare(String(b.short_name)));
+  const sortedRoutes = () => ((state.status && state.status.routes) || []).slice()
+    .sort((a, b) => String(a.short_name).localeCompare(String(b.short_name)));
+  const mapRoutes = () => (CTA.active() ? CTA.routes() : sortedRoutes());
+  // A strip of line chips: one pinned on the left (no line picked), the lines scrolling beside it.
+  function renderLineChips(pin, strip, pinLabel, routes, focus) {
+    const chip = (id, label, color) => `<button type="button" class="line-chip${focus === id ? " on" : ""}" data-route="${esc(id || "")}" role="tab" aria-selected="${focus === id}">${color ? `<i style="background:${esc(color)}"></i>` : ""}${esc(label)}</button>`;
+    pin.innerHTML = chip(null, pinLabel, null);
+    strip.innerHTML = routes.map((r) => chip(r.id, r.short_name, r.color)).join("");
+    const on = strip.querySelector(".line-chip.on");
+    if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   // Let the map's buttons and notes sit clear of the header and the line card.
   function measureMapOverlays() {
@@ -295,12 +300,7 @@
   }
   window.addEventListener("resize", () => requestAnimationFrame(measureMapOverlays));
   function renderMapHead(focus = mapView.lineFocus) {
-    const routes = mapRoutes();
-    const chip = (id, label, color) => `<button type="button" class="line-chip${(focus || null) === id ? " on" : ""}" data-route="${esc(id || "")}" role="tab" aria-selected="${(focus || null) === id}">${color ? `<i style="background:${esc(color)}"></i>` : ""}${esc(label)}</button>`;
-    $("line-pin").innerHTML = chip(null, "All", null);
-    $("line-chips").innerHTML = routes.map((r) => chip(r.id, r.short_name, r.color)).join("");
-    const on = $("line-chips").querySelector(".line-chip.on");
-    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    renderLineChips($("line-pin"), $("line-chips"), "All", mapRoutes(), focus || null);
     renderLineCard(focus);
   }
   function renderLineCard(focus) {
@@ -322,18 +322,16 @@
     if (b) mapView.setLineFocus(b.dataset.route || null);
   });
   $("line-card-x").addEventListener("click", () => mapView.setLineFocus(null));
-  // Tap the line card: open the Timetable tab for this line, direction by time of day.
   state.ttLine = null;  // {route, direction} while the Timetable shows a whole line
-  function defaultDirection() {
-    // Toward downtown before the commute switch time (or noon), away from downtown after.
-    const sw = (state.home && state.home.switch_time) || "12:00";
+  // Toward downtown before the commute's switch time (or noon), away from downtown after.
+  function defaultDirection(switchTime) {
     const hhmm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: state.tz })
       .format(new Date(serverNow() * 1000));
-    return hhmm < sw ? "inbound" : "outbound";
+    return hhmm < (switchTime || "12:00") ? "inbound" : "outbound";
   }
-  // Show one line's timetable (null: back to your station's timetable).
+  // Show one line's timetable (null: your station's).
   function setTtLine(rid) {
-    const dir = state.ttLine ? state.ttLine.direction : defaultDirection();
+    const dir = state.ttLine ? state.ttLine.direction : defaultDirection(state.home.switch_time);
     state.ttLine = rid ? { route: rid, direction: dir } : null;
     state.departures = null;
     if (state.tab !== "timetable") { $("tab-timetable").click(); return; }
@@ -345,15 +343,10 @@
     state.ttLine = null;  // start from the time-of-day direction
     setTtLine(mapView.lineFocus);
   });
-  // Timetable tab: a strip of lines on top; "My station" goes back to the station timetable.
+  const renderTtChips = (routes, focus) => renderLineChips($("tt-line-pin"), $("tt-line-chips"), "📍 Station", routes, focus);
   function renderTtHead() {
     if (CTA.active()) return CTA.renderTtHead();
-    const focus = state.ttLine ? state.ttLine.route : null;
-    const chip = (id, label, color) => `<button type="button" class="line-chip${focus === id ? " on" : ""}" data-route="${esc(id || "")}" role="tab" aria-selected="${focus === id}">${color ? `<i style="background:${esc(color)}"></i>` : ""}${esc(label)}</button>`;
-    $("tt-line-pin").innerHTML = chip(null, "📍 Station", null);
-    $("tt-line-chips").innerHTML = mapRoutes().map((r) => chip(r.id, r.short_name, r.color)).join("");
-    const on = $("tt-line-chips").querySelector(".line-chip.on");
-    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    renderTtChips(mapRoutes(), state.ttLine ? state.ttLine.route : null);
   }
   $("tt-chip-bar").addEventListener("click", (e) => {
     const b = e.target.closest(".line-chip");
@@ -370,17 +363,14 @@
     document.querySelectorAll("#board-list .dep[data-trip]").forEach((li) => {
       const on = !!state.selectedTrip && li.dataset.trip === state.selectedTrip;
       li.classList.toggle("selected", on);
-      const b = li.querySelector(".dep-hit");
-      if (b) b.setAttribute("aria-pressed", String(on));
+      li.querySelector(".dep-hit").setAttribute("aria-pressed", String(on));
       if (on) hit = li;
     });
     if (hit && scroll) hit.scrollIntoView({ behavior: "smooth", block: "center" });
     updateClear();
-    return hit;
   }
   const narrow = () => matchMedia("(max-width: 820px)").matches;
-  // A tap on a train on the board: it's picked out on the map too (the tap also opens
-  // its stops, see "Tap any train" below).
+  // A tap on a train on the board picks it out on the map (and opens its stops: "Tap any train" below).
   function pickBoardTrain(li) {
     if (mapHidden()) return;
     const trip = li.dataset.trip;
@@ -411,10 +401,8 @@
     if (li) { e.preventDefault(); pickBoardTrain(li); }
   });
 
-  // The "Going to" station the map's trains are filtered to, or null. Only trains
-  // from your station toward it are shown, unless you chose all trains, or picked a
-  // line (Map tab chips) that doesn't run between the two: then that line's trains
-  // are all shown, rather than an empty line.
+  // The "Going to" station the map's trains are filtered to, or null: when you chose all
+  // trains, or picked a line that doesn't run between the two stations (it would look empty).
   function onTrip(routeId) {
     const dest = state.dest && state.stationById.get(state.dest);
     const from = state.station && state.stationById.get(state.station);
@@ -467,15 +455,14 @@
     const focusName = focus ? `${(mapRoutes().find((r) => r.id === focus) || {}).short_name || focus} ` : "";
     const note = $("map-note");
     const going = state.dest && state.stationById.get(state.dest);
-    const offTrip = focus && !dest && going && view.mapTrains !== "all"
-      ? ` · not on your trip, so all shown` : "";
+    const offTrip = focus && !dest && going && view.mapTrains !== "all" ? " · not on your trip, so all shown" : "";
     note.textContent = `${n} ${focusName}train${n === 1 ? "" : "s"}${dest ? ` to ${dest.name}` : ""}${offTrip} · ${data.source === "schedule" ? "positions estimated from schedule" : "live positions"}${when}`;
     note.hidden = false;
   }
 
   // ---------- station pickers ----------
   function routeChips(ids) {
-    const routes = (state.status && state.status.routes) || [];
+    const routes = sortedRoutes();
     return ids.map((id) => {
       const r = routes.find((x) => x.id === id);
       return r ? chip(r.short_name, r.color, r.text_color) : chip(id, "#888", "#fff");
@@ -614,7 +601,6 @@
     input.addEventListener("blur", () => setTimeout(() => { open(false); input.value = current(); }, 120));
     return {
       sync: () => { input.value = current(); },
-      open: () => input.focus(),
       refresh: () => { if (!list.hidden && document.activeElement === input) render(); },
     };
   }
@@ -632,13 +618,11 @@
 
   $("board-swap").addEventListener("click", () => (CTA.active() ? CTA.swap() : $("swap-btn").click()));
 
-  // "Clear": drop the Going-to station and any selected train, and show every train.
-  // Clear everything: From, Going to, any line view and selected train. The map
-  // shows every train; "To home"/"To work" brings the commute back.
+  // Drop From, Going to, any line and the selected train: the map shows every train.
+  // Home / Work on the board brings the commute back.
   function clearView() {
     if (CTA.active()) return CTA.clear();
     state.selectedTrip = null;
-    state.line = null;
     state.ttLine = null;
     mapView.clearSelection(false);
     mapView.closePopups();
@@ -650,7 +634,7 @@
     mapView.fitLines();
   }
   function updateClear() {
-    $("clear-btn").hidden = !(state.station || state.dest || state.selectedTrip || state.line || state.ttLine);
+    $("clear-btn").hidden = !(state.station || state.dest || state.selectedTrip || state.ttLine);
     const chip = $("map-clear");
     const dest = state.dest && state.stationById.get(state.dest);
     if (dest) chip.innerHTML = `Trains to <b>${esc(dest.name)}</b> <span>· Show all ✕</span>`;
@@ -687,7 +671,6 @@
     const st = state.stationById.get(id);
     if (!st) return;
     state.station = id;
-    state.line = null;
     state.ttLine = null;
     localStorage.setItem(STATION_KEY, id);
     loadDests(id).then(() => {
@@ -712,7 +695,6 @@
 
   function selectDest(id, opts = {}) {
     state.dest = id && state.stationById.has(id) ? id : null;
-    if (state.dest) state.line = null;
     if (state.dest) localStorage.setItem(DEST_KEY, state.dest); else localStorage.removeItem(DEST_KEY);
     toPicker.sync();
     updateHomeUi();
@@ -725,19 +707,7 @@
   // work_station, switch_time, work_days, source/work_source ("app"/"env"),
   // and leg = {leg: "to_work"|"to_home"|"home", from, to} for right now.
   const viewIs = (from, to) => !!from && state.station === from && (state.dest || null) === (to || null);
-  const isHome = () => viewIs(state.home.home_station, state.home.home_dest);
-  const isWork = () => !!state.home.work_station && state.station === state.home.work_station;
   const onLeg = () => !!state.home.leg && viewIs(state.home.leg.from, state.home.leg.to);
-
-  // Tag shown next to the board title for the commute views.
-  function viewTag() {
-    const p = state.home;
-    if (viewIs(p.home_station, p.work_station) && p.work_station) return "TO WORK";
-    if (viewIs(p.work_station, p.home_station) && p.work_station) return "TO HOME";
-    if (isHome()) return "HOME";
-    if (isWork()) return "WORK";
-    return "";
-  }
 
   // Home / work / current-station markers on the map.
   function syncMapPlaces() {
@@ -756,40 +726,34 @@
     if (CTA.active()) return;  // the CTA side draws its own Home/Work
     if (state.stations.length) syncMapPlaces();
     const p = state.home;
-    const homeBtn = $("home-btn"), workBtn = $("work-btn"), go = $("go-home-btn");
-    const atHome = !!p.home_station && state.station === p.home_station;
+    const both = !!(p.home_station && p.work_station);
     const atWork = !!p.work_station && state.station === p.work_station;
-    // Home and Work are always there (From row: jump to that station; "Set as …" when not set yet).
-    homeBtn.hidden = false;
-    workBtn.hidden = false;
     $("board-swap").hidden = !(state.station && state.dest) || (state.tab === "timetable" && !!state.ttLine);
     updateClear();
-    homeBtn.classList.toggle("is-home", atHome);
-    $("home-btn-text").textContent = p.home_station ? "Home" : "Set as home";
-    homeBtn.title = p.home_station ? (atHome ? "Your home station" : "Show your home station") : "Make this your home station";
-    homeBtn.disabled = !p.home_station && (!state.station || atWork);
-    workBtn.classList.toggle("is-home", atWork);
-    $("work-btn-text").textContent = p.work_station ? "Work" : "Set as work";
-    workBtn.title = p.work_station ? (atWork ? "Your work station" : "Show your work station") : "Make this your work station";
-    workBtn.disabled = !p.work_station && (!state.station || atHome);
-    // Board: To home / To work are always there; the trip you're looking at is highlighted.
-    const goWork = $("go-work-btn");
-    const both = !!(p.home_station && p.work_station);
-    const onToWork = both ? viewIs(p.home_station, p.work_station) : !!p.work_station && atWork && !state.dest;
-    const onToHome = both ? viewIs(p.work_station, p.home_station) : isHome();
-    go.classList.toggle("is-on", onToHome);
-    goWork.classList.toggle("is-on", onToWork);
-    $("go-home-text").textContent = p.home_station ? "Home" : "Set home";
-    $("go-work-text").textContent = p.work_station ? "Work" : "Set work";
-    go.title = p.home_station ? (p.work_station ? "Trains from work to home" : "Trains from your home station") : "Make the From station your home";
-    goWork.title = p.work_station ? (p.home_station ? "Trains from home to work" : "Trains from your work station") : "Make the From station your work";
+    const places = [
+      ["home", "Home", p.home_station, p.work_station, both ? viewIs(p.work_station, p.home_station) : viewIs(p.home_station, p.home_dest)],
+      ["work", "Work", p.work_station, p.home_station, both ? viewIs(p.home_station, p.work_station) : atWork && !state.dest],
+    ];
+    for (const [kind, name, id, other, onTheWay] of places) {
+      // From row: jump to that station, or make this one it.
+      const btn = $(`${kind}-btn`), here = !!id && state.station === id;
+      btn.hidden = false;
+      btn.classList.toggle("is-home", here);
+      btn.title = !id ? `Make this your ${kind} station` : here ? `Your ${kind} station` : `Show your ${kind} station`;
+      btn.disabled = !id && (!state.station || state.station === other);
+      $(`${kind}-btn-text`).textContent = id ? name : `Set as ${kind}`;
+      // Board: the trip that way, highlighted while it's the one on screen.
+      const go = $(`go-${kind}-btn`);
+      go.classList.toggle("is-on", onTheWay);
+      go.title = !id ? `Make the From station your ${kind}`
+        : other ? `Trains from ${kind === "home" ? "work to home" : "home to work"}` : `Trains from your ${kind} station`;
+      $(`go-${kind}-text`).textContent = id ? name : `Set ${kind}`;
+    }
   }
 
   async function saveProfile(values, what) {
     try {
-      const r = await putJson("/api/settings", values);
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
-      state.home = await r.json();
+      state.home = await saveSettings("/api/settings", values);
       localStorage.setItem(HAS_HOME_KEY, state.home.home_station ? "1" : "0");
       // Home just set: the boxes would hide (pickers "auto"); keep them open until Done.
       if (pickersHidden() && !$("picker").hidden) { pickersOpen = true; applyView(); }
@@ -803,31 +767,27 @@
     renderAlerts();
   }
 
-  const envNote = (name) => `This comes from the ${name} setting on the server (Docker/Unraid). Change it there, or set a different one here to override it.`;
-
   $("home-btn").addEventListener("click", () => {
     const p = state.home;
-    if (p.home_station) {
-      if (state.station !== p.home_station) selectStation(p.home_station);
-    } else {
+    if (!p.home_station) {
       // Keep a "Going to" as the home destination only when no work station is set.
       saveProfile({ home_station: state.station, home_dest: p.work_station ? null : (state.dest || null) }, "home station");
-    }
+    } else if (state.station !== p.home_station) selectStation(p.home_station);
   });
-
   $("work-btn").addEventListener("click", () => {
     const p = state.home;
-    if (p.work_station) {
-      if (state.station !== p.work_station) selectStation(p.work_station);
-    } else {
-      saveProfile({ work_station: state.station }, "work station");
-    }
+    if (!p.work_station) saveProfile({ work_station: state.station }, "work station");
+    else if (state.station !== p.work_station) selectStation(p.work_station);
   });
 
+  // Hide the station boxes again if Clear (or Change) opened them.
+  function closePickers() {
+    if (pickersOpen && pickersHidden()) { pickersOpen = false; applyView(); }
+  }
   function goToLeg() {
     const leg = state.home.leg;
     if (!leg) return;
-    if (pickersOpen && pickersHidden()) { pickersOpen = false; applyView(); }  // opened by Clear
+    closePickers();
     selectDest(leg.to || "", { refresh: false });
     selectStation(leg.from);
   }
@@ -840,10 +800,10 @@
     if (!target) {
       if (!state.station) { openSettings(); return; }
       if (state.station === other) { alert(`That's your ${kind === "home" ? "work" : "home"} station.`); return; }
-      saveProfile(kind === "home" ? { home_station: state.station } : { work_station: state.station }, `${kind} station`);
+      saveProfile({ [`${kind}_station`]: state.station }, `${kind} station`);
       return;
     }
-    if (pickersOpen && pickersHidden()) { pickersOpen = false; applyView(); }  // opened by Clear
+    closePickers();
     if (other) { selectDest(target, { refresh: false }); selectStation(other); }
     else { selectDest(kind === "home" ? (p.home_dest || "") : "", { refresh: false }); selectStation(target); }
   }
@@ -851,9 +811,7 @@
   $("go-work-btn").addEventListener("click", () => goTrip("work"));
 
   // ---------- commute settings panel ----------
-  // Works whether or not anything is configured: unset stations show
-  // "Not set", time and days show their defaults. Values that come from the
-  // Docker/Unraid settings are labelled, and only sent back if changed.
+  // Values that come from the Docker/Unraid settings are labelled, and only sent back if changed.
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   // Typical times to start looking at trains home; any other time can be typed in.
   const TIME_PRESETS = [["12:00", "Noon"], ["14:00", "2 PM"], ["15:00", "3 PM"], ["16:00", "4 PM"],
@@ -943,16 +901,8 @@
   });
 
   // ---------- departure board ----------
-  // Which list the board shows: to a destination, one line in one direction, or line cards.
-  state.line = null;  // {route, direction} after tapping a train on a line card
-  function lineQuery() {
-    if (state.dest) return `&limit=${boardCount()}`;
-    if (state.line) return `&route=${encodeURIComponent(state.line.route)}${state.line.direction ? `&direction=${state.line.direction}` : ""}&limit=${Math.max(boardCount(), 15)}`;
-    return "&limit=40";
-  }
 
-  // The last data for each board, by request, so a tab switch can draw it at once
-  // (instead of an empty board) while the fresh copy loads.
+  // The last data for each board, by request: a tab switch draws it at once while the fresh copy loads.
   const boardCache = new Map();
   const BOARD_CACHE_MS = 3 * 60 * 1000;
   function departuresUrl(tab) {
@@ -961,9 +911,8 @@
     }
     if (!state.station) return null;
     const to = state.dest ? `&to=${encodeURIComponent(state.dest)}` : "";
-    return tab === "timetable"
-      ? `/api/timetable?station=${encodeURIComponent(state.station)}`
-      : `/api/departures?station=${encodeURIComponent(state.station)}${to}${lineQuery()}&skipped=1`;
+    if (tab === "timetable") return `/api/timetable?station=${encodeURIComponent(state.station)}`;
+    return `/api/departures?station=${encodeURIComponent(state.station)}${to}&limit=${state.dest ? boardCount() : 40}&skipped=1`;
   }
   function cacheBoard(url, d) {
     boardCache.delete(url);
@@ -979,20 +928,8 @@
 
   async function refreshDepartures() {
     if (CTA.active()) return;  // cta.js loads CTA's boards
-    if (state.tab === "timetable" && state.ttLine) {
-      const { route, direction } = state.ttLine;
-      const url = departuresUrl("timetable");
-      let d;
-      try { d = await api(url); } catch (e) { console.warn(e); return; }
-      if (state.tab !== "timetable" || !state.ttLine || state.ttLine.route !== route || state.ttLine.direction !== direction) return;
-      d.tab = "timetable";
-      d.kind = "line";
-      cacheBoard(url, d);
-      state.departures = d;
-      renderBoard();
-      return;
-    }
-    if (!state.station) {
+    const tab = state.tab, line = tab === "timetable" && state.ttLine, url = departuresUrl(tab);
+    if (!url) {
       $("data-line").hidden = true;
       state.departures = null;  // so the 15 s re-render doesn't bring the old board back
       lastBoardKey = null;
@@ -1006,19 +943,18 @@
       updateHomeUi();
       return;
     }
-    try {
-      const tab = state.tab;
-      const url = departuresUrl(tab);
-      const d = await api(url);
-      if (tab !== state.tab) return;  // switched tabs while loading
-      d.tab = tab;
-      cacheBoard(url, d);
-      state.departures = d;
-    } catch (e) {
+    let d;
+    try { d = await api(url); } catch (e) {
       console.warn(e);
-      showEmpty("Couldn't load departures. Retrying…");
+      if (!line) showEmpty("Couldn't load departures. Retrying…");
       return;
     }
+    // Switched tabs, or to another line, while loading.
+    if (tab !== state.tab || (tab === "timetable" && line !== state.ttLine)) return;
+    d.tab = tab;
+    if (line) d.kind = "line";
+    cacheBoard(url, d);
+    state.departures = d;
     renderBoard();
   }
 
@@ -1028,51 +964,67 @@
     p.hidden = !msg;
   }
 
-  // Estimated arrival at the end of the line (skipped when it's the chosen destination).
-  function finalHtml(r, d) {
-    if (!r.final_stop || !r.final_arrival || r.cancelled) return "";
-    if (d.to && r.arrival && r.final_stop === d.to.name) return "";
-    return `<div class="final">Arrives ${esc(r.final_stop)} ${timeChange(r.final_arrival_scheduled, r.final_arrival)}</div>`;
-  }
-
-  // Like the departure time: if the estimate differs from the timetable,
-  // cross out the scheduled time and show the estimate next to it.
-  function timeChange(scheduled, estimate) {
-    const est = `<b>${fmtTime(estimate)}</b>`;
-    if (!scheduled || fmtTime(scheduled) === fmtTime(estimate)) return est;
-    return `<s class="was">${fmtTime(scheduled)}</s> ${est}`;
-  }
-
-  // "On time 85% · avg 3 min late · 30 days": this train's record at this
-  // station on the same kind of day (weekday/Sat/Sun). Server only sends it
-  // once the train has been seen on enough days.
-  function historyHtml(h) {
-    if (!h) return "";
-    const days = `${h.observations} days`;
-    if (h.on_time_pct == null) return `<div class="hist"><span class="bad">Cancelled</span> on all ${days} seen</div>`;
-    const pct = Math.round(h.on_time_pct);
-    const cls = pct >= 90 ? "good" : pct >= 75 ? "ok" : "bad";
-    const avg = Math.round(h.avg_delay_min || 0);
-    const parts = [`<span class="${cls}">${pct}%</span> on time`];
-    if (avg >= 1) parts.push(`avg ${avg} min late`);
-    if (h.cancelled) parts.push(`${h.cancelled} cancelled`);
-    parts.push(days);
-    return `<div class="hist" title="Based on the last ${h.days} days of Metra's predictions for this train at this station (weekdays, Saturdays and Sundays counted separately). Metra counts under 6 minutes late as on time.">${parts.map((x) => `<span class="part">${x}</span>`).join(" · ")}</div>`;
-  }
-
+  // ---------- pieces of the boards and timetables that Metra and CTA share ----------
   const untilText = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`);
-
-  // Timetable for a whole line in one direction (opened from the Map tab's line card).
-  // Running trains are cards with a progress bar coloured by how late they are;
-  // the rest are a compact list.
-  function delayClass(delay) {
-    if (delay == null) return "sched";
-    const m = Math.round(delay / 60);
-    return m >= 6 ? "late" : m >= 1 ? "minor" : m <= -1 ? "early" : "ontime";
+  // Minutes until a train, large. zero: what to say when it's here.
+  function countdown(mins, zero) {
+    if (mins === 0) return `<b>${zero}</b>`;
+    return mins < 60 ? `<b>${mins}</b><small>min</small>` : `<b>${Math.floor(mins / 60)}</b><small>hr${mins % 60 ? ` ${mins % 60}m` : ""}</small>`;
   }
+  const MAP_TITLE = ' title="Show this train on the map"';
+  const tripData = (trip, route) => (trip ? ` data-trip="${esc(trip)}" data-route="${esc(route || "")}"` : "");
+  const trainNumber = (n) => (n ? ` <span class="muted small">#${esc(n)}</span>` : "");
+
+  // One train on the board. The row is plain text for screen readers; a button over it
+  // names the train and what a tap does.
+  function boardRow({ cls = "", color, trip, route, label, selected = false, time, was = "", main, mins }) {
+    const hit = trip ? `<button type="button" class="dep-hit" aria-pressed="${selected}" aria-label="${esc(label)}: show on the map and its stops"${MAP_TITLE}></button>` : "";
+    return `<li class="dep${cls}${selected ? " selected" : ""}" style="--line:${esc(color)}"${tripData(trip, route)}${trip ? MAP_TITLE : ""}>
+        ${hit}<div class="timecol"><div class="time">${bigTime(time)}${was}</div></div>
+        <div class="main">${main}</div>
+        <div class="mins">${mins}</div>
+      </li>`;
+  }
+
+  // One line and direction: the next train large, the ones after it as small pills.
+  function lineCard({ cls = "", line, dir, selected, attrs, time, was = "", dest, status, reason = "", until, later, extra = "" }) {
+    return `<li class="lc${cls}${selected ? " selected" : ""}" style="--line:${esc(line.color)}">
+        <div class="lc-top">${routeChip(line)}<span class="lc-name">${esc(line.route_name)}</span><span class="lc-dir">${esc(dir)}</span></div>
+        <button type="button" class="lc-next"${attrs}>
+          <span class="lc-time">${bigTime(time)}${was}</span>
+          <span class="lc-main"><span class="lc-dest">${esc(dest)}</span><span class="lc-status">${status}</span>${reason}</span>
+          <span class="lc-in">${until}</span>
+        </button>
+        ${later ? `<div class="lc-later"><span class="muted">Then</span>${later}</div>` : ""}
+        ${extra}
+      </li>`;
+  }
+  const linePill = (cls, attrs, time, text) =>
+    `<button type="button" class="lc-pill${cls}"${attrs}><b>${esc(fmtTime(time))}</b> · ${esc(text)}</button>`;
+
+  const DIRECTIONS = [["inbound", "Toward downtown"], ["outbound", "Away from downtown"]];
+  const dirToggle = (attr, options, current) => `<div class="lt-dir" role="group" aria-label="Direction">${options.map(([id, label]) =>
+    `<button type="button" data-${attr}="${esc(id)}" aria-pressed="${id === current}">${esc(label)}</button>`).join("")}</div>`;
+  // The card on top of a timetable: a line's page has the line's name in it, a station's the
+  // chips of its lines. updated: [whose data, when, tooltip].
+  function heroHtml({ color, name, chips = "", counts, updated: [who, at, title], extra = "" }) {
+    const sub = esc(counts) + (at ? ` · <span title="${esc(title)}">${who} data ${esc(fmtDateTime(at))}</span>` : "");
+    return `<div class="lt-hero" style="--line:${esc(color)}">
+        ${name ? `<div class="lt-name">${name}</div><div class="lt-sub">${sub}</div>` : `<div class="lt-sub lt-sub-only">${chips && `${chips} `}${sub}</div>`}
+        ${extra}
+      </div>`;
+  }
+  // One train in a timetable's list.
+  function timetableRow({ cls = "", attrs, time, was = "", main, sub, until }) {
+    return `<li class="lt-row${cls}"${attrs}>
+        <span class="lt-time">${bigTime(time)}${was}</span>
+        <span class="lt-main"><span>${main}</span><span class="muted small">${sub}</span></span>
+        <span class="lt-in">${until}</span>
+      </li>`;
+  }
+
   // "On the way now" on a line's page: big cards with progress bars, or a compact list
-  // (one row per train, with a small bar). Shared by Metra's and CTA's line pages; the
-  // choice is remembered on this device.
+  // (one row per train, with a small bar). The choice is remembered on this device.
   const LINE_VIEW_KEY = "next.lineView";
   const lineView = () => (localStorage.getItem(LINE_VIEW_KEY) === "list" ? "list" : "cards");
   function lineViewToggle() {
@@ -1084,15 +1036,53 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v2H4zM4 11h16v2H4zM4 17h16v2H4z"/></svg></button>
     </span>`;
   }
-  // One running train as a compact row: start time, destination, next stop, a small bar.
-  function runningRow(t, pct, cls, status, extra = "") {
-    return `<li class="lt-row lt-run" data-trip="${esc(t.trip_id)}"${extra}>
+  // How far along a running train is: time since it (likely) left vs. its scheduled run time.
+  function progress(t, now) {
+    const span = Math.max(60, (t.dest_time_scheduled || t.dest_time) - t.origin_time);
+    const pct = Math.max(3, Math.min(97, ((now - t.origin_time - Math.max(0, t.delay || 0)) / span) * 100));
+    return `<span style="width:${pct.toFixed(1)}%"></span>`;
+  }
+  function runningRow(t, now) {
+    return `<li class="lt-row lt-run" data-trip="${esc(t.trip_id)}"${t.attrs || ""}>
       <span class="lt-time">${bigTime(t.origin_time)}</span>
-      <span class="lt-main"><span>${esc(t.destination || "")}${t.train ? ` <span class="muted small">#${esc(t.train)}</span>` : ""}</span>
-        <span class="muted small">${t.next_stop ? `Next <b>${esc(t.next_stop)}</b> · ` : ""}${status}</span></span>
-      <span class="lt-mini-wrap"><span class="lt-bar lt-mini ${cls}"><span style="width:${pct.toFixed(1)}%"></span></span>
+      <span class="lt-main"><span>${esc(t.destination || "")}${trainNumber(t.train)}</span>
+        <span class="muted small">${t.next_stop ? `Next <b>${esc(t.next_stop)}</b> · ` : ""}${t.status}</span></span>
+      <span class="lt-mini-wrap"><span class="lt-bar lt-mini ${t.cls}">${progress(t, now)}</span>
         <b class="lt-arr small">${esc(fmtTime(t.dest_time))}</b></span>
     </li>`;
+  }
+  function runningCard(t, now) {
+    const scheduled = t.dest_time !== t.dest_time_scheduled ? ` (scheduled ${fmtTime(t.dest_time_scheduled)})` : "";
+    return `<div class="lt-card${t.selected ? " selected" : ""}" data-trip="${esc(t.trip_id)}"${t.attrs || ""}>
+      <div class="lt-card-top"><b>${t.train ? `#${esc(t.train)} ` : ""}to ${esc(t.destination || "")}</b>${t.status}</div>
+      <div class="lt-bar ${t.cls}">${progress(t, now)}</div>
+      <div class="lt-card-foot">
+        <span class="muted">${esc(t.origin)} ${fmtTime(t.origin_time)}</span>
+        ${t.next_stop ? `<span class="lt-next"><span class="muted">Next</span> <b>${esc(t.next_stop)}</b></span>` : ""}
+        <b class="lt-arr" title="Arrives ${esc(t.destination || "")}${scheduled}">${fmtTime(t.dest_time)}</b>
+      </div>
+    </div>`;
+  }
+  // A whole line in one direction: trains on the way now, then the ones still to start today.
+  // running(t) adds what a running train's card needs: status and cls (its bar's colour), and
+  // optionally attrs and selected. later(t) draws a row of the list.
+  function linePage({ trains, hero, toggle, none, now, running, later }) {
+    const onTheWay = trains.filter((t) => t.running), toStart = trains.filter((t) => !t.running);
+    const counts = [onTheWay.length ? `${onTheWay.length} on the way` : "", toStart.length ? `${toStart.length} more today` : ""]
+      .filter(Boolean).join(" · ") || "No more trains today";
+    const html = [heroHtml({ ...hero, counts }), toggle];
+    if (!trains.length) html.push(`<p class="muted tt-none">${esc(none)}</p>`);
+    if (onTheWay.length) {
+      const list = lineView() === "list";
+      const cards = onTheWay.map((t) => (list ? runningRow : runningCard)({ ...t, ...running(t) }, now)).join("");
+      html.push(`<h3 class="lt-head"><span class="lt-live"></span>On the way now${lineViewToggle()}</h3>`,
+        list ? `<ol class="lt-list lt-running">${cards}</ol>` : `<div class="lt-cards">${cards}</div>`);
+    }
+    if (toStart.length) {
+      html.push(`<h3 class="lt-head">${onTheWay.length ? "Later today" : "Still to come today"}</h3>`,
+        `<ol class="lt-list">${toStart.map(later).join("")}</ol>`);
+    }
+    $("tt").innerHTML = html.join("");
   }
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-line-view]");
@@ -1101,74 +1091,42 @@
     renderBoard();
   });
 
+  // ---------- Metra's timetables ----------
+  // If the estimate differs from the timetable, the scheduled time is crossed out next to it.
+  function timeChange(scheduled, estimate, clock = fmtTime) {
+    const est = `<b>${clock(estimate)}</b>`;
+    return !scheduled || clock(scheduled) === clock(estimate) ? est : `<s class="was">${clock(scheduled)}</s> ${est}`;
+  }
+  const timeMoved = (r) => r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
+  const wasTime = (r) => (timeMoved(r) ? `<s class="was">${fmtTime(r.scheduled)}</s>` : "");
+  const CANCELLED = '<span class="badge cancel">Cancelled</span>';
+  const metraUpdated = (asOf) => ["Metra", asOf.realtime_updated, dataStatement(asOf)];
+  const fullSchedule = (route, dir) => `<button type="button" class="lt-full" data-schedule="${esc(route)}" data-sch-dir="${esc(dir)}">Full schedule ›</button>`;
+
   function renderLineTimetable(d, now) {
-    const dirLabel = d.direction === "inbound" ? "toward downtown" : "away from downtown";
     $("board-title").textContent = "Line timetable";
-    $("board-swap").hidden = true;  // the direction toggle below swaps here
-    const asOf = d.data_as_of || {};
-    $("board-updated").textContent = asOf.realtime_updated ? `Metra ${fmtDateTime(asOf.realtime_updated)}` : "Metra data";
-    $("board-updated").title = dataStatement(asOf, "train");
-    $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
-    $("data-line").hidden = false;
+    $("board-swap").hidden = true;
     $("board-list").innerHTML = "";
     showEmpty("");
-    const running = d.trains.filter((t) => t.running);
-    const later = d.trains.filter((t) => !t.running);
-    const counts = [running.length ? `${running.length} on the way` : "", later.length ? `${later.length} more today` : ""]
-      .filter(Boolean).join(" · ") || "No more trains today";
-    const html = [`<div class="lt-hero" style="--line:${esc(d.color || "")}">
-        <div class="lt-name">${chip(d.route_short, d.color, d.text_color)}<b>${esc(d.route_name)}</b></div>
-        <div class="lt-sub">${esc(counts)}${asOf.realtime_updated ? ` · <span title="${esc(dataStatement(asOf, "train"))}">Metra data ${esc(fmtDateTime(asOf.realtime_updated))}</span>` : ""}</div>
-        <button type="button" class="lt-full" data-schedule="${esc(d.route)}" data-sch-dir="${esc(d.direction)}">Full schedule ›</button>
-      </div>
-      <div class="lt-dir" role="group" aria-label="Direction">
-        <button type="button" data-dir="inbound" aria-pressed="${d.direction === "inbound"}">Toward downtown</button>
-        <button type="button" data-dir="outbound" aria-pressed="${d.direction === "outbound"}">Away from downtown</button>
-      </div>`];
-    if (!d.trains.length) {
-      html.push(`<p class="muted tt-none">No more ${esc(d.route_short)} trains ${dirLabel} today.</p>`);
-      $("tt").innerHTML = html.join("");
-      return;
-    }
-    const status = (t) => t.cancelled ? '<span class="badge cancel">Cancelled</span>'
+    const status = (t) => (t.cancelled ? CANCELLED
       : (t.live || t.tracking) && t.delay != null ? delayHtml(t.delay, t.tracking)
-      : '<span class="tt-sched">Scheduled</span>';
-    const compact = lineView() === "list";
-    if (running.length) {
-      html.push(`<h3 class="lt-head"><span class="lt-live"></span>On the way now${lineViewToggle()}</h3>${compact ? '<ol class="lt-list lt-running">' : '<div class="lt-cards">'}`);
-      for (const t of running) {
-        // How far along: time since it (likely) left vs. its scheduled run time.
-        const late = Math.max(0, t.delay || 0);
-        const span = Math.max(60, (t.dest_time_scheduled || t.dest_time) - t.origin_time);
-        const pct = Math.max(3, Math.min(97, ((now - t.origin_time - late) / span) * 100));
-        const cls = (t.live || t.tracking) ? delayClass(t.delay) : "sched";
-        if (compact) { html.push(runningRow(t, pct, cls, status(t))); continue; }
-        html.push(`<div class="lt-card" data-trip="${esc(t.trip_id)}">
-          <div class="lt-card-top"><b>${t.train ? `#${esc(t.train)} ` : ""}to ${esc(t.destination || "")}</b>${status(t)}</div>
-          <div class="lt-bar ${cls}"><span style="width:${pct.toFixed(1)}%"></span></div>
-          <div class="lt-card-foot">
-            <span class="muted">${esc(t.origin)} ${fmtTime(t.origin_time)}</span>
-            ${t.next_stop ? `<span class="lt-next"><span class="muted">Next</span> <b>${esc(t.next_stop)}</b></span>` : ""}
-            <b class="lt-arr" title="Arrives ${esc(t.destination || "")}${t.dest_time !== t.dest_time_scheduled ? ` (scheduled ${fmtTime(t.dest_time_scheduled)})` : ""}">${fmtTime(t.dest_time)}</b>
-          </div>
-        </div>`);
-      }
-    }
-    if (running.length) html.push(compact ? "</ol>" : "</div>");
-    if (later.length) {
-      html.push(`<h3 class="lt-head">${running.length ? "Later today" : "Still to come today"}</h3><ol class="lt-list">`);
-      for (const t of later) {
+      : '<span class="tt-sched">Scheduled</span>');
+    linePage({
+      trains: d.trains, now,
+      hero: { color: d.color || "", name: `${routeChip(d)}<b>${esc(d.route_name)}</b>`, updated: metraUpdated(d.data_as_of || {}), extra: fullSchedule(d.route, d.direction) },
+      toggle: dirToggle("dir", DIRECTIONS, d.direction),
+      none: `No more ${d.route_short} trains ${d.direction === "inbound" ? "toward downtown" : "away from downtown"} today.`,
+      running: (t) => ({ status: status(t), cls: t.live || t.tracking ? delayClass(t.delay) : "sched" }),
+      later: (t) => {
         const m = Math.round((t.origin_time - now) / 60);
-        html.push(`<li class="lt-row${t.cancelled ? " cancelled" : ""}"${t.trip_id ? ` data-trip="${esc(t.trip_id)}" tabindex="0" role="button"` : ""}>
-          <span class="lt-time">${bigTime(t.origin_time)}</span>
-          <span class="lt-main"><span>${esc(t.destination || "")}${t.train ? ` <span class="muted small">#${esc(t.train)}</span>` : ""}</span>
-            <span class="muted small">arrives ${timeChange(t.dest_time_scheduled, t.dest_time)}${t.cancelled || t.live ? ` · ${status(t)}` : ""}</span></span>
-          <span class="lt-in">${m > 0 ? untilText(m) : ""}</span>
-        </li>`);
-      }
-      html.push("</ol>");
-    }
-    $("tt").innerHTML = html.join("");
+        return timetableRow({
+          cls: t.cancelled ? " cancelled" : "", attrs: t.trip_id ? ` data-trip="${esc(t.trip_id)}" tabindex="0" role="button"` : "",
+          time: t.origin_time, main: esc(t.destination || "") + trainNumber(t.train),
+          sub: `arrives ${timeChange(t.dest_time_scheduled, t.dest_time)}${t.cancelled || t.live ? ` · ${status(t)}` : ""}`,
+          until: m > 0 ? untilText(m) : "",
+        });
+      },
+    });
   }
   // "Full schedule": the line's whole timetable, like the printed one (schedule.js).
   $("tt").addEventListener("click", (e) => {
@@ -1191,58 +1149,47 @@
     refreshDepartures();
   });
 
-  // Today's timetable: every train still to come, compact, grouped by hour.
   // Timetable tab, "Station": every train still to come today from the From station,
-  // one direction at a time (same toggle as a line's timetable).
+  // one direction at a time.
   state.ttStationDir = null;
   function renderTimetable(d, now, from) {
-    const el = $("tt");
     showEmpty("");
-    const dir = state.ttStationDir || (state.ttStationDir = defaultDirection());
+    const dir = state.ttStationDir || (state.ttStationDir = defaultDirection(state.home.switch_time));
     const rows = d.departures.filter((r) => (r.direction || "outbound") === dir);
-    const asOf = d.data_as_of || {};
     const st = (d.station && state.stationById.get(d.station.id)) || {};
-    const lines = (st.routes || []).map((rid) => mapRoutes().find((x) => x.id === rid)).filter(Boolean);
+    const lines = (st.routes || []).map((id) => mapRoutes().find((r) => r.id === id)).filter(Boolean);
     const left = rows.filter((r) => !r.cancelled).length;
-    const arriving = rows.length && rows.every((r) => r.arriving);
-    const counts = left ? `${left} train${left === 1 ? "" : "s"} ${arriving ? "arriving" : "left"} today · last ${fmtTime(rows[rows.length - 1].time)}` : "No more trains today";
-    const html = [`<div class="lt-hero" style="--line:${esc((lines[0] && lines[0].color) || "var(--accent)")}">
-        <div class="lt-sub lt-sub-only">${lines.length <= 2 ? lines.map((r) => chip(r.short_name, r.color, r.text_color)).join("") + " " : ""}${esc(counts)}${asOf.realtime_updated ? ` · <span title="${esc(dataStatement(asOf, "train"))}">Metra data ${esc(fmtDateTime(asOf.realtime_updated))}</span>` : ""}</div>
-        ${lines.length ? `<button type="button" class="lt-full" data-schedule="${esc(lines[0].id)}" data-sch-dir="${esc(dir)}">Full schedule ›</button>` : ""}
-      </div>
-      <div class="lt-dir" role="group" aria-label="Direction">
-        <button type="button" data-dir="inbound" aria-pressed="${dir === "inbound"}">Toward downtown</button>
-        <button type="button" data-dir="outbound" aria-pressed="${dir === "outbound"}">Away from downtown</button>
-      </div>`];
-    if (!rows.length) {
-      html.push(`<p class="muted tt-none">No more trains ${dir === "inbound" ? "toward" : "away from"} downtown from ${esc(from)} today.</p>`);
-      el.innerHTML = html.join("");
-      return;
+    const allArriving = rows.length && rows.every((r) => r.arriving);
+    const html = [heroHtml({
+      color: lines.length ? lines[0].color : "var(--accent)",
+      chips: lines.length <= 2 ? lines.map((r) => chip(r.short_name, r.color, r.text_color)).join("") : "",
+      counts: left ? `${left} train${left === 1 ? "" : "s"} ${allArriving ? "arriving" : "left"} today · last ${fmtTime(rows[rows.length - 1].time)}` : "No more trains today",
+      updated: metraUpdated(d.data_as_of || {}), extra: lines.length ? fullSchedule(lines[0].id, dir) : "",
+    }), dirToggle("dir", DIRECTIONS, dir)];
+    if (!rows.length) html.push(`<p class="muted tt-none">No more trains ${dir === "inbound" ? "toward" : "away from"} downtown from ${esc(from)} today.</p>`);
+    else {
+      const next = rows.find((r) => !r.cancelled);
+      html.push(`<ol class="lt-list tt-list">${rows.map((r) => {
+        const mins = Math.round((r.time - now) / 60);
+        const status = r.cancelled ? CANCELLED
+          : r.added ? '<span class="badge extra">Extra</span>'
+          : (r.live || r.tracking) ? delayHtml(r.delay, r.tracking) : "";
+        const arr = r.arriving ? (r.origin_time ? `left ${fmtTime(r.origin_time)}` : "")
+          : r.final_arrival && !r.cancelled ? `arrives ${timeChange(r.final_arrival_scheduled, r.final_arrival)}` : "";
+        const name = !r.arriving ? esc(r.destination || r.route_name)
+          : `${allArriving ? "" : '<span class="lt-arrtag">Arriving</span> '}From ${esc(r.origin || "")}`;
+        return timetableRow({
+          cls: `${r.cancelled ? " cancelled" : ""}${r === next ? " next" : ""}`, attrs: ` data-trip="${esc(r.trip_id)}"`,
+          time: r.time, was: wasTime(r), main: `${lines.length > 1 ? `${routeChip(r)} ` : ""}${name}${trainNumber(r.train)}`,
+          sub: [arr, status].filter(Boolean).join(" · "), until: r.cancelled ? "" : mins <= 0 ? "Now" : untilText(mins),
+        });
+      }).join("")}</ol>`);
     }
-    const next = rows.find((r) => !r.cancelled);
-    html.push('<ol class="lt-list tt-list">');
-    for (const r of rows) {
-      const mins = Math.round((r.time - now) / 60);
-      const status = r.cancelled ? '<span class="badge cancel">Cancelled</span>'
-        : r.added ? '<span class="badge extra">Extra</span>'
-        : (r.live || r.tracking) ? delayHtml(r.delay, r.tracking) : "";
-      const changed = r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
-      const arr = r.arriving ? (r.origin_time ? `left ${fmtTime(r.origin_time)}` : "")
-        : r.final_arrival && !r.cancelled ? `arrives ${timeChange(r.final_arrival_scheduled, r.final_arrival)}` : "";
-      html.push(`<li class="lt-row${r.cancelled ? " cancelled" : ""}${r === next ? " next" : ""}" data-trip="${esc(r.trip_id)}">
-        <span class="lt-time">${bigTime(r.time)}${changed ? `<s class="was">${fmtTime(r.scheduled)}</s>` : ""}</span>
-        <span class="lt-main"><span>${lines.length > 1 ? chip(r.route_short, r.color, r.text_color) + " " : ""}${r.arriving ? `${arriving ? "" : '<span class="lt-arrtag">Arriving</span> '}From ${esc(r.origin || "")}` : esc(r.destination || r.route_name)}${r.train ? ` <span class="muted small">#${esc(r.train)}</span>` : ""}</span>
-          <span class="muted small">${[arr, status].filter(Boolean).join(" · ")}</span></span>
-        <span class="lt-in">${r.cancelled ? "" : mins <= 0 ? "Now" : untilText(mins)}</span>
-      </li>`);
-    }
-    html.push("</ol>");
-    el.innerHTML = html.join("");
+    $("tt").innerHTML = html.join("");
   }
 
-  // The board re-renders every 15-30 s; only animate when the view itself changes
-  // (another station, direction or line), so a refresh never flickers. A tab switch
-  // doesn't animate the rows either: the panel's slide is enough (quietBoard).
+  // The board re-renders every 15-30 s: only animate when it shows another station, direction or
+  // line, so a refresh never flickers. On a tab switch the panel's slide is enough (quietBoard).
   let lastBoardKey = null;
   let quietBoard = false;
   function renderBoard() {
@@ -1252,25 +1199,24 @@
     renderBoardInner();
     const d = state.departures;
     if (!d) return;
-    const key = [d.tab, d.station && d.station.id, d.to && d.to.id, d.route, d.direction, d.tab === "timetable" && !d.kind ? state.ttStationDir : ""].join("|");
-    if (key !== lastBoardKey) {
-      if (lastBoardKey !== null && !quietBoard) {
-        if (d.tab === "timetable") $("tt").querySelectorAll(".lt-cards, .lt-list, .tt-list").forEach(staggerIn);
-        else staggerIn($("board-list"));
-        fadeIn($("board-title"));
-        const hero = $("tt").querySelector(".lt-hero");
-        if (hero && d.tab === "timetable") { hero.classList.remove("hero-in"); void hero.offsetWidth; hero.classList.add("hero-in"); }
-        if (d.tab === "timetable" && !reduceMotion()) {
-          $("tt").querySelectorAll(".lt-bar").forEach((b, i) => { b.style.setProperty("--i", String(Math.min(i, 8))); b.classList.add("grow"); });
+    const timetable = d.tab === "timetable", tt = $("tt");
+    const key = [d.tab, d.station && d.station.id, d.to && d.to.id, d.route, d.direction, timetable && !d.kind ? state.ttStationDir : ""].join("|");
+    if (key !== lastBoardKey && lastBoardKey !== null && !quietBoard) {
+      fadeIn($("board-title"));
+      if (!timetable) staggerIn($("board-list"));
+      else {
+        tt.querySelectorAll(".lt-cards, .lt-list").forEach(staggerIn);
+        replay(tt.querySelector(".lt-hero"), "hero-in");
+        if (!reduceMotion()) {
+          tt.querySelectorAll(".lt-bar").forEach((b, i) => { b.style.setProperty("--i", String(Math.min(i, 8))); b.classList.add("grow"); });
         }
       }
-      lastBoardKey = key;
     }
+    lastBoardKey = key;
     quietBoard = false;
   }
 
-  // Screen readers hear the board only when its first train changes (a new next train, or
-  // its time moved), not on every refresh.
+  // Screen readers hear the board only when its next train or that train's time changes.
   let lastFirst = null;
   function announceFirst(d) {
     const r = (d.departures || []).find((x) => !x.skipped && !x.cancelled);
@@ -1288,164 +1234,146 @@
     const now = serverNow();
     // A saved board (no connection): trains that have left by now are gone.
     if (state.savedAt && Array.isArray(d.departures)) d = { ...d, departures: d.departures.filter((r) => r.time >= now - 60) };
-    if (d.kind === "line") { renderLineTimetable(d, now); return; }
-    const from = d.station ? d.station.name : "";
-    const tag = viewTag();
-    // Station names are buttons that show that station on the map (not on the timetable tab, which has no map).
-    const stn = (id, name) => (mapHidden() || !id ? esc(name)
-      : `<button type="button" class="title-stn" data-stn="${esc(id)}" title="Show ${esc(name)} on the map">${esc(name)}</button>`);
-    const lineTitle = () => {
-      const r = d.departures.find((x) => !x.skipped) || d.departures[0];
-      const dir = { inbound: "toward downtown", outbound: "away from downtown" }[d.direction] || "";
-      return ` <span class="title-line">${r ? chip(r.route_short, r.color, r.text_color) : esc(d.route)} ${esc(dir)}</span>`;
-    };
-    $("board-title").innerHTML = (d.to ? `${stn(d.station && d.station.id, from)} → ${stn(d.to.id, d.to.name)}`
-      : stn(d.station && d.station.id, from) + (d.route ? lineTitle() : ""))
-      ;
-    $("board-tag").hidden = true;  // the highlighted To home / To work button says it
+    // License: when Metra last updated the data, and the statement in full below the board.
     const asOf = d.data_as_of || {};
-    // License: when Metra last updated the data (here) + the disclaimer (small line below).
     $("board-updated").textContent = asOf.realtime_updated ? `Metra ${fmtDateTime(asOf.realtime_updated)}`
       : asOf.schedule_published ? `Metra schedule ${asOf.schedule_published.split(" ")[0]}` : "Metra data";
-    $("board-updated").title = dataStatement(asOf, "train");
-    $("data-line").textContent = dataStatement(asOf, "train");  // in full: the line above may be cut short
+    $("board-updated").title = $("data-line").textContent = dataStatement(asOf);
     $("data-line").hidden = false;
-    if (d.tab !== "timetable") announceFirst(d);
+    if (d.kind === "line") { renderLineTimetable(d, now); return; }
+    const from = d.station ? d.station.name : "";
+    // Station names are buttons that show that station on the map (not on the timetable tab, which has no map).
+    const stn = (s) => (!s ? "" : mapHidden() || !s.id ? esc(s.name)
+      : `<button type="button" class="title-stn" data-stn="${esc(s.id)}" title="Show ${esc(s.name)} on the map">${esc(s.name)}</button>`);
+    $("board-title").innerHTML = stn(d.station) + (d.to ? ` → ${stn(d.to)}` : "");
+    $("board-tag").hidden = true;  // CTA's; here the highlighted Home / Work button says it
     if (d.tab === "timetable") { renderTimetable(d, now, from); return; }
+    announceFirst(d);
     if (!d.departures.length) {
       $("board-list").innerHTML = "";
-      const reach = state.dests[d.station && d.station.id];
-      const toSt = d.to && state.stationById.get(d.to.id);
-      const noDirect = d.to && Array.isArray(reach) && !reach.some((x) => x.id === d.to.id);
-      const toLines = toSt ? toSt.routes.join(", ") : "";
-      showEmpty(noDirect
-        ? `There's no direct train from ${from} to ${d.to.name}${toLines ? ` (it's on the ${toLines} line${toSt.routes.length > 1 ? "s" : ""})` : ""}. Pick another "Going to" station, or tap Clear.`
-        : d.to
-        ? `No upcoming trains from ${from} to ${d.to.name}. They may be on different lines; try "Any destination".`
-        : "No upcoming departures found in the schedule.");
+      showEmpty(!d.to ? "No upcoming departures found in the schedule." : noTrainsText(d, from));
       return;
     }
     showEmpty("");
-    if (!d.to && !d.route) { renderLineCards(d, now); return; }
-    $("board-list").innerHTML = setupCardHtml() + d.departures.map((r) => {
-      if (r.skipped) return skippedRowHtml(r);
-      const mins = Math.max(0, Math.round((r.time - now) / 60));
-      // Under an hour: "45 min". From an hour: "2 hr" with the minutes underneath.
-      const minsHtml = r.cancelled ? "<b>—</b>" : mins === 0 ? "<b>Now</b>"
-        : mins < 60 ? `<b>${mins}</b><span>min</span>`
-        : `<b>${Math.floor(mins / 60)}<small>hr</small></b><span>${mins % 60 ? `${mins % 60} min` : "&nbsp;"}</span>`;
-      const changed = r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
-      const badge = r.cancelled ? '<span class="badge cancel">Cancelled</span>'
-        : r.live ? '<span class="badge live">Live</span>'
-        : r.tracking ? '<span class="badge tracking" title="Metra sent no prediction for this train; delay estimated from its GPS position">Tracking</span>'
-        : '<span class="badge sched">Scheduled</span>';
-      const meta = [
-        chip(r.route_short, r.color, r.text_color),
-        badge,
-        r.added ? '<span class="badge extra" title="Not in the published timetable">Extra train</span>' : "",
-        r.schedule_change && !r.cancelled ? `<span class="badge schedchg" title="${esc(r.schedule_change)}">Changed</span>` : "",
-        r.train ? `<span>#${esc(r.train)}</span>` : "",
-        (r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : "",
-      ].filter(Boolean).join("");
-      const sel = r.trip_id && r.trip_id === state.selectedTrip;
-      return `<li class="dep${r.cancelled ? " cancelled" : ""}${sel ? " selected" : ""}" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : ""}>
-        ${depHit(r, sel)}<div class="timecol"><div class="time">${bigTime(r.time)}${changed ? `<span class="sched">${fmtTime(r.scheduled)}</span>` : ""}</div></div>
-        ${r.arrival && d.to
-          ? `<div class="main"><div class="dest arr-head"${r.arrival_scheduled && fmtTime(r.arrival_scheduled) !== fmtTime(r.arrival) ? ` title="Scheduled ${esc(fmtTime(r.arrival_scheduled))}"` : ""}>Arrives <b>${fmtTime(r.arrival)}</b> <span class="trip">· ${Math.round((r.arrival - r.time) / 60)} min</span></div>
-        <div class="meta">${meta}${r.destination && r.destination !== d.to.name ? `<span class="beyond" title="Continues to ${esc(r.destination)}${r.final_arrival ? `, arriving ${esc(fmtTime(r.final_arrival))}` : ""}">→ ${esc(r.destination)}</span>` : ""}</div>`
-          : `<div class="main"><div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>
-        <div class="meta">${meta}</div>
-        ${r.arrival ? `<div class="arrive">Arrives ${esc(d.to.name)} ${timeChange(r.arrival_scheduled, r.arrival)} · ${Math.round((r.arrival - r.time) / 60)} min</div>` : ""}`}
-        ${r.arrival && d.to ? "" : finalHtml(r, d)}
-        ${historyHtml(r.history)}
-        ${r.delay_reason ? `<div class="reason" title="${esc(r.delay_reason)}">${esc(r.delay_reason)}</div>`
-          : r.schedule_change ? `<div class="reason schedchg" title="${esc(r.schedule_change)}">${esc(r.schedule_change)}</div>` : ""}</div>
-        <div class="mins">${minsHtml}</div>
-      </li>`;
-    }).join("");
+    $("board-list").innerHTML = setupCardHtml() + (d.to ? d.departures.map((r) => tripRow(r, d.to, now)).join("") : lineCards(d, now));
     mapView.refreshPopups();  // "Leaves … at" in an open train popup follows the board
   }
-
-  // A board row is a list item with a button over it (tap, Enter or Space): the row itself
-  // stays plain text for screen readers, and the button names the train and its action.
-  function depHit(r, sel) {
-    if (!r.trip_id) return "";
-    const what = `${fmtTime(r.time)} to ${r.destination || r.route_name || "?"}`
-      + (r.skipped ? `, skips ${r.skips || "this stop"}` : r.cancelled ? ", cancelled" : "");
-    return `<button type="button" class="dep-hit" aria-pressed="${!!sel}" aria-label="${esc(what)}: show on the map and its stops" title="Show this train on the map"></button>`;
+  function noTrainsText(d, from) {
+    const reach = state.dests[d.station && d.station.id];
+    if (!Array.isArray(reach) || reach.some((x) => x.id === d.to.id)) {
+      return `No upcoming trains from ${from} to ${d.to.name}. They may be on different lines; try "Any destination".`;
+    }
+    const lines = (state.stationById.get(d.to.id) || {}).routes || [];
+    const where = lines.length ? ` (it's on the ${lines.join(", ")} line${lines.length > 1 ? "s" : ""})` : "";
+    return `There's no direct train from ${from} to ${d.to.name}${where}. Pick another "Going to" station, or tap Clear.`;
   }
 
-  // A train Metra now says won't stop here: crossed out, with "Skips <station>".
-  function skippedRowHtml(r) {
-    return `<li class="dep cancelled skipped" style="--line:${esc(r.color)}"${r.trip_id ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : ""}>
-        ${depHit(r, false)}<div class="timecol"><div class="time">${bigTime(r.time)}</div></div>
-        <div class="main"><div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>
-        <div class="meta">${chip(r.route_short, r.color, r.text_color)}<span class="badge cancel">Skips ${esc(r.skips || "this stop")}</span>${r.train ? `<span>#${esc(r.train)}</span>` : ""}</div>
-        ${r.schedule_change ? `<div class="reason schedchg" title="${esc(r.schedule_change)}">${esc(r.schedule_change)}</div>` : ""}</div>
-        <div class="mins"><b>—</b></div>
-      </li>`;
+  const TRACKING_TITLE = ' title="Metra sent no prediction for this train; delay estimated from its GPS position"';
+  const statusBadge = (r, trackingTitle = "") => (r.cancelled ? CANCELLED
+    : r.live ? '<span class="badge live">Live</span>'
+    : r.tracking ? `<span class="badge tracking"${trackingTitle}>Tracking</span>`
+    : '<span class="badge sched">Scheduled</span>');
+  const liveDelay = (r) => ((r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : "");
+  const minutesTo = (r, now) => Math.max(0, Math.round((r.time - now) / 60));
+
+  // This train's record at this station on the same kind of day (weekday/Sat/Sun). The
+  // server only sends it once the train has been seen on enough days.
+  function historyHtml(h) {
+    if (!h) return "";
+    const days = `${h.observations} days`;
+    if (h.on_time_pct == null) return `<div class="hist"><span class="bad">Cancelled</span> on all ${days} seen</div>`;
+    const pct = Math.round(h.on_time_pct);
+    const cls = pct >= 90 ? "good" : pct >= 75 ? "ok" : "bad";
+    const avg = Math.round(h.avg_delay_min || 0);
+    const parts = [`<span class="${cls}">${pct}%</span> on time`];
+    if (avg >= 1) parts.push(`avg ${avg} min late`);
+    if (h.cancelled) parts.push(`${h.cancelled} cancelled`);
+    parts.push(days);
+    return `<div class="hist" title="Based on the last ${h.days} days of Metra's predictions for this train at this station (weekdays, Saturdays and Sundays counted separately). Metra counts under 6 minutes late as on time.">${parts.map((x) => `<span class="part">${x}</span>`).join(" · ")}</div>`;
   }
 
-  // No destination picked: one card per line and direction, with the next train
-  // big and the following ones as small times. Tapping a train opens the board
-  // to that train's final station (with arrival times), the train highlighted.
-  function untilHtml(r, now) {
-    const mins = Math.max(0, Math.round((r.time - now) / 60));
-    if (r.cancelled) return "<b>—</b>";
-    if (mins === 0) return "<b>Now</b>";
-    return mins < 60 ? `<b>${mins}</b><small>min</small>` : `<b>${Math.floor(mins / 60)}</b><small>hr${mins % 60 ? ` ${mins % 60}m` : ""}</small>`;
+  // With a "Going to" station: a row per train, with when it gets there.
+  function tripRow(r, to, now) {
+    const mins = minutesTo(r, now);
+    const note = (text, cls = "") => (text ? `<div class="reason${cls}" title="${esc(text)}">${esc(text)}</div>` : "");
+    const row = {
+      color: r.color, trip: r.trip_id, route: r.route_id, time: r.time,
+      label: `${fmtTime(r.time)} to ${r.destination || r.route_name || "?"}${r.skipped ? `, skips ${r.skips || "this stop"}` : r.cancelled ? ", cancelled" : ""}`,
+    };
+    const dest = `<div class="dest" title="${esc(r.destination)}">${esc(r.destination || r.route_name)}</div>`;
+    const number = r.train ? `<span>#${esc(r.train)}</span>` : "";
+    // A train Metra now says won't stop here: crossed out.
+    if (r.skipped) {
+      return boardRow({
+        ...row, cls: " cancelled skipped", mins: "<b>—</b>",
+        main: `${dest}<div class="meta">${routeChip(r)}<span class="badge cancel">Skips ${esc(r.skips || "this stop")}</span>${number}</div>
+          ${note(r.schedule_change, " schedchg")}`,
+      });
+    }
+    const meta = [
+      routeChip(r),
+      statusBadge(r, TRACKING_TITLE),
+      r.added ? '<span class="badge extra" title="Not in the published timetable">Extra train</span>' : "",
+      r.schedule_change && !r.cancelled ? `<span class="badge schedchg" title="${esc(r.schedule_change)}">Changed</span>` : "",
+      number,
+      liveDelay(r),
+    ].join("");
+    const beyond = r.destination && r.destination !== to.name
+      ? `<span class="beyond" title="Continues to ${esc(r.destination)}${r.final_arrival ? `, arriving ${esc(fmtTime(r.final_arrival))}` : ""}">→ ${esc(r.destination)}</span>` : "";
+    const moved = r.arrival_scheduled && fmtTime(r.arrival_scheduled) !== fmtTime(r.arrival);
+    const main = r.arrival
+      ? `<div class="dest arr-head"${moved ? ` title="Scheduled ${esc(fmtTime(r.arrival_scheduled))}"` : ""}>Arrives <b>${fmtTime(r.arrival)}</b> <span class="trip">· ${Math.round((r.arrival - r.time) / 60)} min</span></div>
+        <div class="meta">${meta}${beyond}</div>`
+      : `${dest}<div class="meta">${meta}</div>
+        ${r.final_stop && r.final_arrival && !r.cancelled ? `<div class="final">Arrives ${esc(r.final_stop)} ${timeChange(r.final_arrival_scheduled, r.final_arrival)}</div>` : ""}`;
+    return boardRow({
+      ...row, cls: r.cancelled ? " cancelled" : "", selected: !!r.trip_id && r.trip_id === state.selectedTrip,
+      was: timeMoved(r) ? `<span class="sched">${fmtTime(r.scheduled)}</span>` : "",
+      main: main + historyHtml(r.history) + (note(r.delay_reason) || note(r.schedule_change, " schedchg")),
+      // Under an hour: "45 min". From an hour: "2 hr" with the minutes underneath.
+      mins: r.cancelled ? "<b>—</b>" : mins === 0 ? "<b>Now</b>"
+        : mins < 60 ? `<b>${mins}</b><span>min</span>`
+        : `<b>${Math.floor(mins / 60)}<small>hr</small></b><span>${mins % 60 ? `${mins % 60} min` : "&nbsp;"}</span>`,
+    });
   }
-  function renderLineCards(d, now) {
+
+  // No destination picked: a card per line and direction.
+  function lineCards(d, now) {
     const groups = new Map();
     for (const r of d.departures) {
       const key = `${r.route_id}|${r.direction || ""}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(r);
     }
-    const dirLabel = { inbound: "Toward downtown", outbound: "Away from downtown" };
-    // Tap: the train's stops, and the train picked out on the map. As on CTA.
-    const pickAttrs = (r) => (r.trip_id
-      ? ` data-trip="${esc(r.trip_id)}" data-route="${esc(r.route_id || "")}" title="Show this train on the map"` : "");
-    const selTrip = state.selectedTrip;
-    const html = [...groups.values()].map((all) => {
-      // The big "next" train is the first that stops here; trains skipping the stop are
-      // crossed-out pills ("Skips …") among the later ones.
-      const first = all.find((x) => !x.skipped);
-      if (!first) return "";
-      const rs = [first, ...all.filter((x) => x !== first)];
-      const r = first;
-      const changed = r.scheduled && fmtTime(r.scheduled) !== fmtTime(r.time);
-      const badge = r.cancelled ? '<span class="badge cancel">Cancelled</span>'
-        : r.live ? '<span class="badge live">Live</span>'
-        : r.tracking ? '<span class="badge tracking">Tracking</span>'
-        : '<span class="badge sched">Scheduled</span>';
-      const status = [badge, r.train ? `<span class="muted">#${esc(r.train)}</span>` : "",
-        (r.live || r.tracking) && !r.cancelled ? delayHtml(r.delay, r.tracking) : ""].filter(Boolean).join(" ");
-      const later = rs.slice(1, 4).map((x) => {
-        const late = (x.live || x.tracking) && x.delay >= 60 ? (x.delay >= 360 ? " late" : " minor") : "";
-        if (x.skipped) return `<button type="button" class="lc-pill cancelled skipped"${pickAttrs(x)} aria-label="${esc(fmtTime(x.time))} to ${esc(x.destination || "")}: skips ${esc(x.skips || "this stop")}"><b>${esc(fmtTime(x.time))}</b> · Skips ${esc(x.skips || "")}</button>`;
-        return `<button type="button" class="lc-pill${x.cancelled ? " cancelled" : ""}${late}${selTrip && selTrip === x.trip_id ? " selected" : ""}"${pickAttrs(x)}><b>${esc(fmtTime(x.time))}</b> · ${esc(x.destination || "")}</button>`;
-      }).join("");
-      return `<li class="lc${r.cancelled ? " cancelled" : ""}${selTrip && selTrip === r.trip_id ? " selected" : ""}" style="--line:${esc(r.color)}">
-        <div class="lc-top">${chip(r.route_short, r.color, r.text_color)}<span class="lc-name">${esc(r.route_name)}</span><span class="lc-dir">${dirLabel[r.direction] || ""}</span></div>
-        <button type="button" class="lc-next"${pickAttrs(r)}>
-          <span class="lc-time">${bigTime(r.time)}${changed ? `<s class="was">${fmtTime(r.scheduled)}</s>` : ""}</span>
-          <span class="lc-main"><span class="lc-dest">${esc(r.destination || r.route_name)}</span><span class="lc-status">${status}</span>
-            ${r.delay_reason ? `<span class="reason">${esc(r.delay_reason)}</span>` : r.schedule_change ? `<span class="reason schedchg">${esc(r.schedule_change)}</span>` : ""}</span>
-          <span class="lc-in">${untilHtml(r, now)}</span>
-        </button>
-        ${later ? `<div class="lc-later"><span class="muted">Then</span>${later}</div>` : ""}
-      </li>`;
-    });
-    $("board-list").innerHTML = setupCardHtml() + html.join("");
-    mapView.refreshPopups();
+    const attrs = (r) => tripData(r.trip_id, r.route_id) + (r.trip_id ? MAP_TITLE : "");
+    const selected = (r) => !!state.selectedTrip && state.selectedTrip === r.trip_id;
+    const pill = (r) => {
+      const skips = r.skips || "this stop";
+      if (r.skipped) return linePill(" cancelled skipped", `${attrs(r)} aria-label="${esc(`${fmtTime(r.time)} to ${r.destination || ""}: skips ${skips}`)}"`, r.time, `Skips ${r.skips || ""}`);
+      const late = (r.live || r.tracking) && r.delay >= 60 ? (r.delay >= 360 ? " late" : " minor") : "";
+      return linePill(`${r.cancelled ? " cancelled" : ""}${late}${selected(r) ? " selected" : ""}`, attrs(r), r.time, r.destination || "");
+    };
+    return [...groups.values()].map((all) => {
+      // The big "next" train is the first that stops here; one that skips it is a crossed-out pill.
+      const r = all.find((x) => !x.skipped);
+      if (!r) return "";
+      return lineCard({
+        cls: r.cancelled ? " cancelled" : "", line: r, dir: Object.fromEntries(DIRECTIONS)[r.direction] || "",
+        selected: selected(r), attrs: attrs(r), time: r.time, was: wasTime(r), dest: r.destination || r.route_name,
+        status: [statusBadge(r), r.train ? `<span class="muted">#${esc(r.train)}</span>` : "", liveDelay(r)].filter(Boolean).join(" "),
+        reason: r.delay_reason ? `<span class="reason">${esc(r.delay_reason)}</span>`
+          : r.schedule_change ? `<span class="reason schedchg">${esc(r.schedule_change)}</span>` : "",
+        until: r.cancelled ? "<b>—</b>" : countdown(minutesTo(r, now), "Now"),
+        later: all.filter((x) => x !== r).slice(0, 3).map(pill).join(""),
+      });
+    }).join("");
   }
   $("board-list").addEventListener("click", (e) => {
     if (CTA.active()) return;
     const b = e.target.closest(".lc [data-trip]");
     if (b) pickTrain(b.dataset.trip, b.dataset.route);
   });
-  // A tap on a train on the board (Metra or CTA): pick it out on the map.
+  // A tap on a line card's train (Metra or CTA): pick it out on the map.
   function pickTrain(trip, route) {
     if (mapHidden() || state.selectedTrip === trip) return;
     state.selectedTrip = trip;
@@ -1495,10 +1423,11 @@
     if (!id) return;
     let d;
     const cta = CTA.isTrip(id);
-    try { d = await api(cta ? CTA.tripPath(id) : `/api/trip?trip_id=${encodeURIComponent(id)}`); if (cta) d = CTA.toTrip(d); } catch (e) {
+    try { d = await api(cta ? CTA.tripPath(id) : `/api/trip?trip_id=${encodeURIComponent(id)}`); } catch (e) {
       if (sheet.firstRender) $("ts-head").innerHTML = '<p class="muted">Couldn\'t load this train.</p>';
       return;
     }
+    if (cta) d = CTA.toTrip(d);
     if (sheet.trip !== id) return;
     sheet.data = d;
     renderTrip(d);
@@ -1527,10 +1456,10 @@
   }
 
   // A Metra train's own on-time record (history.js), when the server keeps history.
-  const trainNumber = (d) => d.train || ((String(d.trip_id || "").match(/^[^_]+_[A-Z]+(\d+)_/) || [])[1]) || null;
+  const recordNumber = (d) => d.train || ((String(d.trip_id || "").match(/^[^_]+_[A-Z]+(\d+)_/) || [])[1]) || null;
   function histButton(d) {
     const h = state.status && state.status.history;
-    const num = !d.cta && trainNumber(d);
+    const num = !d.cta && recordNumber(d);
     if (!h || !h.enabled || !num || !d.route_id) return "";
     return `<button type="button" class="link-btn ts-hist" data-hist-route="${esc(d.route_id)}" data-hist-train="${esc(num)}">On-time record for #${esc(num)} ›</button>`;
   }
@@ -1543,13 +1472,11 @@
 
   function renderTrip(d) {
     const now = serverNow();
-    const stops = d.stops;
-    const ni = d.next_index;
-    const last = stops[stops.length - 1];
+    const stops = d.stops, ni = d.next_index, last = stops[stops.length - 1];
     const minsTo = (t) => Math.max(0, Math.round((t - now) / 60));
     const inText = (t) => (minsTo(t) < 1 ? "Now" : untilText(minsTo(t)));
-    const status = d.status_html ? d.status_html : d.cancelled ? '<span class="badge cancel">Cancelled</span>'
-      : (d.live || d.tracking) && d.delay != null ? delayHtml(d.delay, d.tracking) : '<span class="muted">Scheduled</span>';
+    const status = d.status_html || (d.cancelled ? CANCELLED
+      : (d.live || d.tracking) && d.delay != null ? delayHtml(d.delay, d.tracking) : '<span class="muted">Scheduled</span>');
     const cell = (label, value) => `<div><span class="ts-k">${esc(label)}</span><b>${value}</b></div>`;
     let cells;
     if (d.running && ni != null) {
@@ -1566,9 +1493,8 @@
     // CTA: only a running train (Train Tracker follows it by its run number).
     const canAlert = (!d.cta || String(d.trip_id || "").startsWith("cta:")) && sa && sa.configured && !d.cancelled;
     // This train's alerts (one per stop, any number of stops), in the order of its stops.
-    const mineAlerts = sa ? sa.alerts.filter((a) => a.trip_id === d.trip_id && d.stops.some((st, i) => alertAt(a, d, i))) : [];
-    const stopOf = (a) => d.stops.findIndex((st, i) => alertAt(a, d, i));
-    mineAlerts.sort((x, y) => stopOf(x) - stopOf(y));
+    const stopOf = (a) => stops.findIndex((st, i) => alertAt(a, d, i));
+    const mineAlerts = sa ? sa.alerts.filter((a) => a.trip_id === d.trip_id && stopOf(a) >= 0).sort((x, y) => stopOf(x) - stopOf(y)) : [];
     const alertable = (st, i) => canAlert && (i > 0 || d.cta) && !st.passed && !st.skipped;
     let alertLine = "";
     if (mineAlerts.length) {
@@ -1583,20 +1509,19 @@
     } else if (canAlert && d.stops.some(alertable)) {
       alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
     }
-    $("ts-head").innerHTML = `<div class="ts-title">${chip(d.route_short, d.color, d.text_color)}
+    $("ts-head").innerHTML = `<div class="ts-title">${routeChip(d)}
         <b id="ts-title">${d.train ? `#${esc(d.train)} ` : ""}to ${esc(d.destination || last.name)}</b>${pill}</div>
       <div class="ts-sum">${cells.join("")}</div>${alertLine}${histButton(d)}`;
-    const home = (d.cta ? CTA.profile() : state.home) || {};
+    const home = d.cta ? CTA.profile() : state.home;
     const tag = (st) => st.station_id && st.station_id === home.home_station ? '<span class="ts-tag home">Home</span>'
       : st.station_id && st.station_id === home.work_station ? '<span class="ts-tag work">Work</span>' : "";
     // Times on the timeline without AM/PM (the summary above has them), like a printed timetable.
     const hm = (t) => fmtTime(t).replace(/\s?[AP]\.?M\.?$/i, "");
-    const tc = (sch, est) => (!sch || hm(sch) === hm(est) ? `<b>${esc(hm(est))}</b>` : `<s class="was">${esc(hm(sch))}</s> <b>${esc(hm(est))}</b>`);
     const rows = [];
     stops.forEach((st, i) => {
       const cls = [st.passed ? "passed" : "", i === ni ? "next" : "", tag(st) ? "mine" : "", st.skipped ? "skipped" : ""].filter(Boolean).join(" ");
       const t = st.skipped ? '<span class="muted">Skipped</span>'
-        : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : tc(st.scheduled, st.time);
+        : st.passed ? `<span class="muted">${esc(hm(st.time))}</span>` : timeChange(st.scheduled, st.time, hm);
       const on = mineAlerts.some((a) => alertAt(a, d, i));
       const bell = alertable(st, i) || on
         ? `<button type="button" class="ts-bell${on ? " on" : ""}" data-alert-stop="${i}" aria-pressed="${on}" aria-label="${on ? "Cancel the alert" : "Alert me before"} ${esc(st.name)}">🔔</button>`
@@ -1622,10 +1547,9 @@
   }
 
   const tripReversed = (d) => !d.cta && d.direction === "outbound";
-  // Put the train (or the next stop) in view with a stop or two behind it still showing: near
-  // the top of the list, or near the bottom of what's on screen when the list runs upward
-  // (heading away from Chicago), so the stops ahead show above it. A train that has arrived
-  // shows its last stop; one that hasn't left yet, its first.
+  // Put the train (or the next stop) in view with a stop or two behind it still showing: near the
+  // top, or near the bottom of what's on screen when the list runs upward. A train that has
+  // arrived shows its last stop; one that hasn't left yet, its first.
   function scrollToTrain(d) {
     const sc = $("ts-scroll"), tl = $("ts-tl");
     const rev = tripReversed(d);
@@ -1638,8 +1562,7 @@
       const r = at.getBoundingClientRect(), box = sc.getBoundingClientRect();
       const y = r.top - box.top + sc.scrollTop;
       if (rev) {
-        // The part of the list that's on screen once the sheet has settled (it may still be
-        // sliding up, and at half height it's partly off the bottom).
+        // The part of the list on screen once the sheet has settled (it may still be sliding up).
         const moving = new DOMMatrix(getComputedStyle($("ts-panel")).transform).m42;
         const settledTop = box.top - moving + sheetY(sheet.mode === "closed" ? "half" : sheet.mode);
         const shown = Math.min(box.bottom - moving + sheetY(sheet.mode === "closed" ? "half" : sheet.mode), window.innerHeight) - settledTop;
@@ -1659,10 +1582,10 @@
   // Drag the header: up for full height, down to half or to close.
   (() => {
     const handle = $("ts-drag"), panel = $("ts-panel");
-    let startY = null, startT = 0, base = 0, lastY = 0, lastT = 0, vel = 0;
+    let startY = null, base = 0, lastY = 0, lastT = 0, vel = 0;
     handle.addEventListener("pointerdown", (e) => {
       if (e.target.closest("button")) return;
-      startY = lastY = e.clientY; startT = lastT = performance.now(); base = sheetY(sheet.mode); vel = 0;
+      startY = lastY = e.clientY; lastT = performance.now(); base = sheetY(sheet.mode); vel = 0;
       panel.style.transition = "none";
       handle.setPointerCapture(e.pointerId);
     });
@@ -1692,19 +1615,14 @@
   })();
 
   // Tap any train: on the board, the timetable (running or not yet) or the map: its stops.
-  const tripOf = (el) => {
-    const x = el && el.closest && el.closest("[data-trip]");
-    if (!x || x.closest("#trip-sheet")) return null;
-    return x.dataset.trip || null;
-  };
   document.addEventListener("click", (e) => {
-    if (e.target.closest && e.target.closest("[data-line-view], .lt-dir, a")) return;
-    const trip = tripOf(e.target);
-    if (trip) openTrip(trip);
+    if (e.target.closest("[data-line-view], .lt-dir, a")) return;
+    const el = e.target.closest("[data-trip]");
+    if (el && !el.closest("#trip-sheet")) openTrip(el.dataset.trip);
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
-    const x = e.target.closest && e.target.closest(".dep[data-trip], .lt-row[data-trip], .lt-card[data-trip]");
+    const x = e.target.closest(".dep[data-trip], .lt-row[data-trip], .lt-card[data-trip]");
     if (!x || x.closest("#trip-sheet")) return;
     e.preventDefault();
     openTrip(x.dataset.trip);
@@ -1715,6 +1633,7 @@
   // is then your commute, and Change or Home/Work move it); "show" and "hide" are fixed.
   const view = { pickers: "auto", alerts: "bell", alertLines: "all", mapTrains: "dest", count: "5" };
   try { Object.assign(view, JSON.parse(localStorage.getItem(VIEW_KEY) || "{}")); } catch (e) { /* ignore */ }
+  const saveView = () => localStorage.setItem(VIEW_KEY, JSON.stringify(view));
   // Before "auto", every saved set of options carried the old default "show": move it over once.
   if (!view.pv) { if (view.pickers === "show") view.pickers = "auto"; view.pv = 2; }
   // Until the server has answered, go by the last answer (no boxes flashing up on every start).
@@ -1745,12 +1664,11 @@
     $("count-custom").hidden = !custom;
     $("count-input").value = boardCount();
   }
-  // Custom: type any number of trains; saved as you type.
   $("count-input").addEventListener("input", () => {
     const raw = $("count-input").value;
     if (!raw) return;
     view.count = String(clampCount(raw));
-    localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    saveView();
     clearTimeout(syncCountUi.t);
     syncCountUi.t = setTimeout(refreshDepartures, 400);
   });
@@ -1840,7 +1758,7 @@
   $("hide-pickers-btn").addEventListener("click", () => {
     view.pickers = "hide";
     pickersOpen = false;
-    localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    saveView();
     applyView();
   });
   $("change-btn").addEventListener("click", () => {
@@ -1850,14 +1768,13 @@
   });
 
   // ---------- find my train: which Metra train the phone is on, from its location ----------
-  // The phone takes location readings for up to FIND_FOR ms while the app is open. The server
-  // compares each with every running train (see app/find_train.py). One clear match opens that
-  // train; several show a short list to pick from. Location only works on https pages.
+  // The phone takes readings for up to FIND_FOR ms and the server compares each with every running
+  // train (app/find_train.py). One clear match opens that train; several show a list to pick from.
   const FIND_FOR = 20000;
   const finder = { watch: null, timer: null, fixes: [], asked: 0, busy: false, last: null };
-  function findShow(html) {
+  function findShow(head, body = "") {
     const out = $("find-out");
-    out.innerHTML = `<div class="find-head">${html.head}<button type="button" class="find-x" aria-label="Close">✕</button></div>${html.body || ""}`;
+    out.innerHTML = `<div class="find-head">${head}<button type="button" class="find-x" aria-label="Close">✕</button></div>${body}`;
     out.hidden = false;
   }
   function findStop() {
@@ -1867,8 +1784,7 @@
     $("find-btn").removeAttribute("aria-busy");
     $("find-btn-text").textContent = "My train";
   }
-  // Direction and speed: from the phone if it gives them, else from the first and last good
-  // readings of the last 20 seconds.
+  // Direction and speed: the phone's, else worked out from the good readings of the last 20 seconds.
   function findMotion() {
     const f = finder.fixes, last = f[f.length - 1];
     if (last.speed != null && last.heading != null && !Number.isNaN(last.heading) && last.speed > 0) return { heading: last.heading, speed: last.speed };
@@ -1897,7 +1813,7 @@
     finder.asked = Date.now();
     let r;
     try { r = await api(`/api/locate?${q}`); } catch (e) {
-      if (final) findShow({ head: "<p>Couldn't reach the server.</p>" });
+      if (final) findShow("<p>Couldn't reach the server.</p>");
       return;
     }
     if (!finder.busy && !final) return;  // closed meanwhile
@@ -1908,28 +1824,27 @@
       if (!stopAlerts.data) await loadStopAlerts();
       const sa = stopAlerts.data;
       const head = `<p><b>You're on ${c.train ? `#${esc(c.train)}` : "this train"}</b> to ${esc(c.destination || "?")}.`;
+      const list = `<ul class="find-list">${findRow(c)}</ul>`;
       const tip = sa && sa.configured ? " Tap 🔔 next to your stop for a phone alert before it." : "";
-      findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+      findShow(`${head}${tip}</p>`, list);
       await openTrip(c.trip_id);
       // One tap for the usual stop: home or work, whichever this train is heading to.
       const mine = sa && sa.configured && sheet.data && sheet.data.trip_id === c.trip_id ? findMyStop(sheet.data) : null;
       const already = mine && sa.alerts.some((a) => a.trip_id === c.trip_id && a.stop_index === mine.index);
       if (mine && !already) {
-        findShow({ head: `${head}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>
+        findShow(`${head}</p>`, `${list}
           <button type="button" class="secondary-btn find-alert" data-find-alert="${mine.index}">🔔 Alert me before ${esc(mine.name)}</button>
-          <p class="muted small">Or tap 🔔 next to another stop.</p>` });
-      } else if (tip) {
-        findShow({ head: `${head}${esc(tip)}</p>`, body: `<ul class="find-list">${findRow(c)}</ul>` });
+          <p class="muted small">Or tap 🔔 next to another stop.</p>`);
       }
       return;
     }
     if (r.confidence === "low") {
-      findShow({ head: `<p>${esc(r.message)}${final ? "" : " <span class=\"muted\">Still looking…</span>"}</p>`, body: `<ul class="find-list">${r.candidates.map(findRow).join("")}</ul>` });
+      findShow(`<p>${esc(r.message)}${final ? "" : " <span class=\"muted\">Still looking…</span>"}</p>`, `<ul class="find-list">${r.candidates.map(findRow).join("")}</ul>`);
     } else if (final) {
       const lead = "Not on a train.";
-      findShow({ head: r.message.startsWith(lead)
+      findShow(r.message.startsWith(lead)
         ? `<p><b>${lead}</b>${esc(r.message.slice(lead.length))}</p>`
-        : `<p>${esc(r.message)}</p>` });
+        : `<p>${esc(r.message)}</p>`);
     }
     if (final) findStop();
   }
@@ -1947,13 +1862,13 @@
   function findMyTrain() {
     if (finder.busy) { findStop(); $("find-out").hidden = true; return; }
     if (!window.isSecureContext || !navigator.geolocation) {
-      findShow({ head: "<p>Your browser only shares your location with <b>https://</b> pages. Open the app at its https address (see the README: Tailscale) to use this.</p>" });
+      findShow("<p>Your browser only shares your location with <b>https://</b> pages. Open the app at its https address (see the README: Tailscale) to use this.</p>");
       return;
     }
     finder.fixes = []; finder.busy = true; finder.asked = 0; finder.last = null;
     $("find-btn").setAttribute("aria-busy", "true");
     $("find-btn-text").textContent = "Looking…";  // a second tap stops (see findMyTrain)
-    findShow({ head: '<p class="muted">Getting your location. Keep the app open for a few seconds (tap <b>My train</b> again to stop).</p>' });
+    findShow('<p class="muted">Getting your location. Keep the app open for a few seconds (tap <b>My train</b> again to stop).</p>');
     finder.watch = navigator.geolocation.watchPosition((pos) => {
       const c = pos.coords;
       finder.fixes.push({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, t: pos.timestamp / 1000, heading: c.heading, speed: c.speed });
@@ -1961,14 +1876,14 @@
       if (c.accuracy <= 300 && Date.now() - finder.asked >= 5000) findAsk(false);
     }, (err) => {
       findStop();
-      findShow({ head: `<p>${err.code === 1
+      findShow(`<p>${err.code === 1
         ? "Location is blocked for this app. Allow it in your browser's site settings, then try again."
-        : "Couldn't get your location. Try again with a clearer view of the sky (near a window)."}</p>` });
+        : "Couldn't get your location. Try again with a clearer view of the sky (near a window)."}</p>`);
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: FIND_FOR });
     finder.timer = setTimeout(() => {
       if (!finder.busy) return;
       if (finder.fixes.length) findAsk(true);
-      else { findStop(); findShow({ head: "<p>Couldn't get your location in time. Try again near a window.</p>" }); }
+      else { findStop(); findShow("<p>Couldn't get your location in time. Try again near a window.</p>"); }
     }, FIND_FOR);
   }
   $("find-btn").addEventListener("click", findMyTrain);
@@ -1992,11 +1907,10 @@
   // The server watches the train and sends the notification, so it arrives with the app closed.
   const stopAlerts = { data: null, editing: null };
 
-  // This device's id: a fingerprint of the device itself (hardware, screen, browser, language,
-  // time zone, how it draws text), worked out once and then kept in this browser's storage.
-  // The server gives each id its own ntfy topic. If the storage is cleared, the same device
-  // usually works out the same id again, so it keeps its topic. Version numbers are left out
-  // of the browser name so an update doesn't change it.
+  // This device's id, which the server gives its own ntfy topic: a fingerprint of the hardware,
+  // screen, browser, language and time zone, worked out once and kept in this browser's storage.
+  // If the storage is cleared the same device usually gets the same id, and so its topic, again.
+  // Version numbers are left out of the browser name so an update doesn't change it.
   // The hash is plain JavaScript: crypto.subtle only exists on https pages, and the app is
   // often opened over plain http on the home network.
   const DEVICE_KEY = "nextstop.deviceId";
@@ -2047,6 +1961,44 @@
     return id;
   }
   const deviceHeaders = () => ({ "X-Device-Id": deviceId() });
+  // ---- changing alerts ----
+  async function stopAlertRequest(method, path, body) {
+    let r;
+    try { r = await sendJson(method, `/api/stop-alerts${path}`, body, deviceHeaders()); } catch (e) { toast("Couldn't reach the server."); return null; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
+    return data;
+  }
+  // Every change answers with this device's alerts and settings as they are now.
+  async function changeStopAlerts(method, path, body, done) {
+    const data = await stopAlertRequest(method, path, body);
+    if (!data) return null;
+    stopAlerts.data = data;
+    stopAlertsChanged();
+    if (done) toast(done);
+    return data;
+  }
+  const saveOneAlert = (id, values) => changeStopAlerts("PUT", `/${encodeURIComponent(id)}`, values);
+  const cancelStopAlert = (id) => changeStopAlerts("DELETE", `/${encodeURIComponent(id)}`, undefined, "Stop alert cancelled.");
+  const saveUsualAlerts = (values) => changeStopAlerts("PUT", "/settings", values);
+  const saveCommuteAlerts = (values) => changeStopAlerts("PUT", "/commute", values, "Saved.");
+  // The ticked kinds of alert after a change to `input`. At least one stays ticked (null: put back).
+  function chosenAlerts(input, box) {
+    const chosen = [...box.querySelectorAll(`input[name=${input.name}]:checked`)].map((r) => r.value);
+    if (chosen.length) return chosen;
+    toast("Keep at least one alert on.");
+    input.checked = true;
+    return null;
+  }
+  // A whole number from 1 to max, or null once the old one is back in the box.
+  function chosenNumber(input, max, unit = "") {
+    const n = Math.round(Number(input.value));
+    if (n >= 1 && n <= max) return n;
+    toast(`Pick 1 to ${max}${unit}.`);
+    stopAlertsChanged();
+    return null;
+  }
+
   // The trip sheet's "Change": this one alert's own settings, on top of the device's.
   function alertEditorHtml(a, eff) {
     const box = (k, label) => `<label><input type="checkbox" name="saOne" value="${k}"${eff.alerts.includes(k) ? " checked" : ""}><span>${label}</span></label>`;
@@ -2059,10 +2011,6 @@
       </div>
       <p class="hint">For this stop only.${a.custom ? ' <button type="button" class="link-btn" data-reset-alert="1">Use my usual settings</button>' : ""}</p>
     </div>`;
-  }
-  async function saveOneAlert(id, values) {
-    const data = await stopAlertRequest("PUT", `/api/stop-alerts/${encodeURIComponent(id)}`, values);
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
   }
   function stopAlertWhen(st) {
     const names = { previous: "stop before", stops: `from ${st.stops} stops out`, minutes: `${st.minutes} min before`, arrived: "on arrival" };
@@ -2080,13 +2028,6 @@
     if (sheet.data && sheet.trip === sheet.data.trip_id && !$("trip-sheet").hidden) renderTrip(sheet.data);
     if (!$("settings-page").hidden) fillStopAlerts();
   }
-  async function stopAlertRequest(method, path, body) {
-    let r;
-    try { r = await sendJson(method, path, body, deviceHeaders()); } catch (e) { toast("Couldn't reach the server."); return null; }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(data.detail || `Didn't work (HTTP ${r.status}).`); return null; }
-    return data;
-  }
   // Is this alert for stop i of the train? A CTA train's list of stops shrinks as it goes,
   // so its alerts are matched by station.
   const alertAt = (a, d, i) => (d.cta ? a.station_id === d.stops[i].station_id : a.stop_index === i);
@@ -2094,25 +2035,14 @@
     const d = sheet.data, sa = stopAlerts.data;
     if (!d || !sa) return;
     const cur = sa.alerts.find((a) => a.trip_id === d.trip_id && alertAt(a, d, i));
-    let data;
-    if (cur) {
-      data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(cur.id)}`);
-      if (data) toast("Stop alert cancelled.");
-    } else {
-      data = await stopAlertRequest("POST", "/api/stop-alerts", d.cta
-        ? { trip_id: d.trip_id, station_id: d.stops[i].station_id }
-        : { trip_id: d.trip_id, stop_index: i });
-      if (data) {
-        toast(data.confirmation === "sent"
-          ? `Alert set for ${d.stops[i].name}. A confirmation is on its way to ntfy.`
-          : `Alert set for ${d.stops[i].name}, but the confirmation didn't reach ntfy (${data.confirmation}). Check your ntfy subscription in Settings.`);
-      }
-    }
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
-  }
-  async function cancelStopAlert(id) {
-    const data = await stopAlertRequest("DELETE", `/api/stop-alerts/${encodeURIComponent(id)}`);
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("Stop alert cancelled."); }
+    if (cur) { cancelStopAlert(cur.id); return; }
+    const data = await changeStopAlerts("POST", "", d.cta
+      ? { trip_id: d.trip_id, station_id: d.stops[i].station_id }
+      : { trip_id: d.trip_id, stop_index: i });
+    if (!data) return;
+    toast(data.confirmation === "sent"
+      ? `Alert set for ${d.stops[i].name}. A confirmation is on its way to ntfy.`
+      : `Alert set for ${d.stops[i].name}, but the confirmation didn't reach ntfy (${data.confirmation}). Check your ntfy subscription in Settings.`);
   }
   $("ts-tl").addEventListener("click", (e) => {
     const b = e.target.closest("[data-alert-stop]");
@@ -2133,19 +2063,18 @@
   $("ts-head").addEventListener("change", (e) => {
     const box = e.target.closest("[data-watch]");
     if (!box) return;
-    const id = box.dataset.watch;
-    if (e.target.name === "saOne") {
-      const chosen = [...box.querySelectorAll("input[name=saOne]:checked")].map((r) => r.value);
-      if (!chosen.length) { toast("Keep at least one alert on."); e.target.checked = true; return; }
-      saveOneAlert(id, { alerts: chosen });
-    } else if (e.target.name === "saOneDelays") {
-      saveOneAlert(id, { delays: e.target.checked });
-    } else if (e.target.name === "saOneStops" || e.target.name === "saOneMinutes") {
-      const n = Math.round(Number(e.target.value));
-      const stopsField = e.target.name === "saOneStops";
-      const max = stopsField ? 10 : 30;
-      if (n >= 1 && n <= max) saveOneAlert(id, stopsField ? { stops: n } : { minutes: n });
-      else { toast(`Pick 1 to ${max}.`); stopAlertsChanged(); }
+    const id = box.dataset.watch, input = e.target;
+    if (input.name === "saOne") {
+      const alerts = chosenAlerts(input, box);
+      if (alerts) saveOneAlert(id, { alerts });
+    } else if (input.name === "saOneDelays") {
+      saveOneAlert(id, { delays: input.checked });
+    } else if (input.name === "saOneStops") {
+      const stops = chosenNumber(input, 10);
+      if (stops) saveOneAlert(id, { stops });
+    } else if (input.name === "saOneMinutes") {
+      const minutes = chosenNumber(input, 30);
+      if (minutes) saveOneAlert(id, { minutes });
     }
   });
   function fillStopAlerts() {
@@ -2167,18 +2096,19 @@
     $("sa-app-link").href = sub.app_url || "#";
     $("sa-web-link").href = sub.web_url || "#";
     document.querySelectorAll("#stop-alerts-form input[name=saAlert]").forEach((r) => { r.checked = sa.settings.alerts.includes(r.value); });
-    const mins = $("sa-minutes");
-    if (document.activeElement !== mins) mins.value = sa.settings.minutes;
+    // A box you're typing in is left alone.
+    const setIfIdle = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v ?? ""; };
+    setIfIdle("sa-minutes", sa.settings.minutes);
+    setIfIdle("sa-stops", sa.settings.stops);
     $("sa-minutes-wrap").hidden = !sa.settings.alerts.includes("minutes");
+    $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
     $("sa-delays").checked = sa.settings.delays !== false;
     const cm = sa.commute || {};
-    const setIfIdle = (id, v) => { const el = $(id); if (document.activeElement !== el) el.value = v == null ? "" : v; };
-    setIfIdle("sa-leave-am", cm.leave_morning); setIfIdle("sa-leave-pm", cm.leave_evening);
-    setIfIdle("sa-walk-home", cm.walk_home); setIfIdle("sa-walk-work", cm.walk_work);
+    setIfIdle("sa-leave-am", cm.leave_morning);
+    setIfIdle("sa-leave-pm", cm.leave_evening);
+    setIfIdle("sa-walk-home", cm.walk_home);
+    setIfIdle("sa-walk-work", cm.walk_work);
     $("sa-line-news").checked = !!cm.line_news;
-    const stops = $("sa-stops");
-    if (document.activeElement !== stops) stops.value = sa.settings.stops;
-    $("sa-stops-wrap").hidden = !sa.settings.alerts.includes("stops");
     $("stop-alerts-list").innerHTML = sa.alerts.length
       ? sa.alerts.map((a) => `<li><span>${a.route_short ? chip(a.route_short, a.color, a.text_color) : ""} ${a.train ? `#${esc(a.train)} ` : ""}to <b>${esc(a.stop_name)}</b>${a.eta ? ` · ${esc(fmtTime(a.eta))}` : ""}${a.custom ? ` <span class="muted small">(${esc(stopAlertWhen(a.settings))})</span>` : ""}${a.last_error ? ` <span class="delay late">Couldn't send: ${esc(a.last_error)}</span>` : ""}</span>
           <button type="button" class="link-btn" data-cancel-alert="${esc(a.id)}">Cancel</button></li>`).join("")
@@ -2188,39 +2118,28 @@
     const b = e.target.closest("[data-cancel-alert]");
     if (b) cancelStopAlert(b.dataset.cancelAlert);
   });
-  async function saveCommuteAlerts(values) {
-    const data = await stopAlertRequest("PUT", "/api/stop-alerts/commute", values);
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("Saved."); }
-  }
-  async function saveStopAlertSettings(values) {
-    const data = await stopAlertRequest("PUT", "/api/stop-alerts/settings", values);
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); }
-  }
+  // Settings that are one box each: input id -> its name on the server.
+  const ALERT_NUMBERS = { "sa-minutes": ["minutes", 30, " minutes"], "sa-stops": ["stops", 10, " stops"] };
+  const WALK_MINUTES = { "sa-walk-home": "walk_home", "sa-walk-work": "walk_work" };
+  const LEAVE_TIMES = { "sa-leave-am": "leave_morning", "sa-leave-pm": "leave_evening" };
   $("stop-alerts-form").addEventListener("change", (e) => {
-    if (e.target.name === "saAlert") {
-      const chosen = [...document.querySelectorAll("#stop-alerts-form input[name=saAlert]:checked")].map((r) => r.value);
-      if (!chosen.length) { toast("Keep at least one alert on."); e.target.checked = true; return; }
-      saveStopAlertSettings({ alerts: chosen });
-    }
-    else if (e.target.id === "sa-minutes") {
-      const m = Math.round(Number(e.target.value));
-      if (m >= 1 && m <= 30) saveStopAlertSettings({ minutes: m });
-      else { toast("Pick 1 to 30 minutes."); fillStopAlerts(); }
-    }
-    else if (e.target.id === "sa-delays") saveStopAlertSettings({ delays: e.target.checked });
-    else if (e.target.id === "sa-line-news") saveCommuteAlerts({ line_news: e.target.checked });
-    else if (e.target.id === "sa-leave-am" || e.target.id === "sa-leave-pm") {
-      saveCommuteAlerts({ [e.target.id === "sa-leave-am" ? "leave_morning" : "leave_evening"]: e.target.value || null });
-    }
-    else if (e.target.id === "sa-walk-home" || e.target.id === "sa-walk-work") {
-      const n = Math.round(Number(e.target.value));
-      if (n >= 1 && n <= 90) saveCommuteAlerts({ [e.target.id === "sa-walk-home" ? "walk_home" : "walk_work"]: n });
-      else { toast("Pick 1 to 90 minutes."); fillStopAlerts(); }
-    }
-    else if (e.target.id === "sa-stops") {
-      const n = Math.round(Number(e.target.value));
-      if (n >= 1 && n <= 10) saveStopAlertSettings({ stops: n });
-      else { toast("Pick 1 to 10 stops."); fillStopAlerts(); }
+    const input = e.target, id = input.id;
+    if (input.name === "saAlert") {
+      const alerts = chosenAlerts(input, $("stop-alerts-form"));
+      if (alerts) saveUsualAlerts({ alerts });
+    } else if (id in ALERT_NUMBERS) {
+      const [name, max, unit] = ALERT_NUMBERS[id];
+      const n = chosenNumber(input, max, unit);
+      if (n) saveUsualAlerts({ [name]: n });
+    } else if (id in WALK_MINUTES) {
+      const n = chosenNumber(input, 90, " minutes");
+      if (n) saveCommuteAlerts({ [WALK_MINUTES[id]]: n });
+    } else if (id in LEAVE_TIMES) {
+      saveCommuteAlerts({ [LEAVE_TIMES[id]]: input.value || null });
+    } else if (id === "sa-delays") {
+      saveUsualAlerts({ delays: input.checked });
+    } else if (id === "sa-line-news") {
+      saveCommuteAlerts({ line_news: input.checked });
     }
   });
   $("sa-copy").addEventListener("click", async () => {
@@ -2234,10 +2153,9 @@
     toast(ok ? "Topic copied. Paste it into ntfy → Subscribe to topic." : "Select the topic and copy it.");
   });
   $("sa-topic").addEventListener("focus", (e) => e.target.select());
-  $("sa-new-topic").addEventListener("click", async () => {
+  $("sa-new-topic").addEventListener("click", () => {
     if (!confirm("Give this device a new topic? The old one stops getting alerts, so you'll need to subscribe again in ntfy.")) return;
-    const data = await stopAlertRequest("POST", "/api/stop-alerts/new-topic");
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast("New topic made. Subscribe to it in ntfy."); }
+    changeStopAlerts("POST", "/new-topic", undefined, "New topic made. Subscribe to it in ntfy.");
   });
   // Home Assistant: which notify service is this phone. The list is asked for once per visit.
   let haServices = null;
@@ -2261,13 +2179,33 @@
       + names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
     sel.value = current || "";
   }
-  $("sa-ha-service").addEventListener("change", async (e) => {
-    const data = await stopAlertRequest("PUT", "/api/stop-alerts/notify-service", { service: e.target.value || null });
-    if (data) { stopAlerts.data = data; stopAlertsChanged(); toast(e.target.value ? "Saved. Send a test to check it." : "Cleared."); }
+  $("sa-ha-service").addEventListener("change", (e) => {
+    const service = e.target.value || null;
+    changeStopAlerts("PUT", "/notify-service", { service }, service ? "Saved. Send a test to check it." : "Cleared.");
   });
   $("sa-test").addEventListener("click", async () => {
-    if (await stopAlertRequest("POST", "/api/stop-alerts/test")) toast("Test sent. Check your phone.");
+    if (await stopAlertRequest("POST", "/test")) toast("Test sent. Check your phone.");
   });
+
+  // A page over the whole app (schedule.js, history.js) with its own #hash, so the phone's back
+  // button closes it. `under`: hashes of what can open on top of it.
+  function fullPage(name, under = []) {
+    const page = $(`${name}-page`), hash = `#${name}`;
+    const hide = () => leave(page, () => document.body.classList.remove(`${name}-open`));
+    window.addEventListener("hashchange", () => { if (![hash, ...under].includes(location.hash) && !page.hidden) hide(); });
+    return {
+      open() {
+        if (!page.hidden) return;
+        document.body.classList.add(`${name}-open`);
+        window.scrollTo(0, 0);
+        enter(page);
+        // From a train's sheet (#train): take its place, so Back returns to the board.
+        if (location.hash === "#train") history.replaceState({ [name]: 1 }, "", hash);
+        else if (location.hash !== hash) history.pushState({ [name]: 1 }, "", hash);
+      },
+      close() { if (location.hash === hash) history.back(); else hide(); },
+    };
+  }
 
   // ---------- settings page (#settings, so the phone's back button closes it) ----------
   function openSettings() {
@@ -2319,11 +2257,10 @@
 
   function fillSettings() {
     const cta = CTA.active();
-    const p = (cta ? CTA.profile() : state.home) || {};
-    const name = (id) => (!id ? null : cta ? CTA.stationName(id) || null : state.stationById.get(id) ? state.stationById.get(id).name : null);
+    const p = cta ? CTA.profile() : state.home;
+    const name = cta ? CTA.stationName : (id) => (state.stationById.get(id) || {}).name;
     $("settings-commute-title").textContent = cta ? "Your CTA commute" : "Your Metra commute";
-    const DAYN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const days = (p.work_days || []).map((d) => DAYN[d]).join(", ");
+    const days = (p.work_days || []).map((d) => DAYS[d]).join(", ");
     const clock = (hhmm) => {
       const [h, m] = hhmm.split(":").map(Number);
       return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
@@ -2335,14 +2272,15 @@
       ["Trains home from", p.work_station && p.switch_time ? clock(p.switch_time) : null],
       ["Workdays", p.work_station ? days : null],
     ]);
-    const s = state.status || {};
-    const mapSt = s.map || {};
+    const s = state.status || {}, mapSt = s.map || {};
+    // "03/01/26 …" -> "Mar 1, 2026"
+    const published = (version) => {
+      const m = String(version).match(/^(\d+)\/(\d+)\/(\d+)/);
+      return m ? new Date(2000 + +m[3], m[1] - 1, +m[2]).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : version;
+    };
     $("settings-about").innerHTML = kv([
       ["Realtime", s.mode === "schedule-only" ? "Off (no API key)" : s.realtime_live ? `Live (${Math.round(s.realtime_age || 0)}s old)` : "Unavailable right now"],
-      ["Schedule", s.static_version ? `Published ${(() => {
-        const m = String(s.static_version).match(/^(\d+)\/(\d+)\/(\d+)/);
-        return m ? new Date(2000 + +m[3], m[1] - 1, +m[2]).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : s.static_version;
-      })()}` : null],
+      ["Schedule", s.static_version ? `Published ${published(s.static_version)}` : null],
       ["Map", {
         ready: `Stored on the server (${Math.round((mapSt.size || 0) / 1e6)} MB)`,
         downloading: "The server is downloading it",
@@ -2366,58 +2304,51 @@
 
   $("view-btn").addEventListener("click", () => openSettings());
   $("view-form").addEventListener("change", (e) => {
-    if (!e.target.name) return;
     if (e.target.name === "count") {
-      if (e.target.value === "custom") {
-        // Start from the current number (or 12 if it was a preset) and let them type.
-        if (COUNT_PRESETS.includes(String(view.count))) view.count = "12";
-        localStorage.setItem(VIEW_KEY, JSON.stringify(view));
-        syncCountUi();
-        refreshDepartures();
-        $("count-input").focus();
-        $("count-input").select();
-        return;
-      }
-      view.count = e.target.value;
-      localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+      const custom = e.target.value === "custom";
+      // Custom starts from the current number (or 12 if it was a preset); then you type.
+      if (!custom) view.count = e.target.value;
+      else if (COUNT_PRESETS.includes(String(view.count))) view.count = "12";
+      saveView();
       syncCountUi();
       refreshDepartures();
+      if (custom) { $("count-input").focus(); $("count-input").select(); }
       return;
     }
+    if (!e.target.name) return;
     view[e.target.name] = e.target.value;
-    localStorage.setItem(VIEW_KEY, JSON.stringify(view));
+    saveView();
     if (e.target.name === "mapTrains") refreshTrains();
     pickersOpen = false;
     applyView();
   });
 
   // ---------- alerts ----------
-  // Alert ids hidden with the banner's ✕; the banner returns when a new alert appears.
-  let dismissed = new Set();
-  try { dismissed = new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY) || "[]")); } catch (e) { /* ignore */ }
+  // Ids of the alerts you've hidden, kept on this device: the banner's (and the ones seen in
+  // the bell), and the board strip's. Alerts that no longer exist are dropped, so the list never grows.
+  function hiddenAlerts(key) {
+    let ids = new Set();
+    try { ids = new Set(JSON.parse(localStorage.getItem(key) || "[]")); } catch (e) { /* ignore */ }
+    return {
+      has: (id) => ids.has(id),
+      add(more) {
+        const live = new Set((state.alerts || []).map((a) => a.id));
+        ids = new Set([...ids, ...more].filter((id) => live.has(id)));
+        localStorage.setItem(key, JSON.stringify([...ids]));
+      },
+    };
+  }
+  const dismissed = hiddenAlerts("metra.alerts.dismissed");
   let bannerIds = [];
-  $("alerts-dismiss").addEventListener("click", () => {
-    // Remember only alerts that still exist, so the list never grows.
-    const live = new Set((state.alerts || []).map((a) => a.id));
-    dismissed = new Set([...dismissed, ...bannerIds].filter((id) => live.has(id)));
-    localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed]));
-    renderAlerts();
-  });
+  $("alerts-dismiss").addEventListener("click", () => { dismissed.add(bannerIds); renderAlerts(); });
 
-  // Bell: alerts stay out of the way until you open them. The badge counts
-  // alerts you haven't looked at yet; opening the bell marks them seen.
   const bellOpen = () => !$("bell-panel").hidden && !$("bell-panel").classList.contains("anim-leave");
   function setBell(open) {
     const wasOpen = bellOpen();
     if (open) enter($("bell-panel")); else leave($("bell-panel"));
     $("bell-btn").setAttribute("aria-expanded", String(open));
     // New ones keep their dot while the list is open; they count as seen once you close it.
-    if (wasOpen && !open) {
-      const live = new Set((state.alerts || []).map((a) => a.id));
-      dismissed = new Set([...dismissed, ...bannerIds].filter((id) => live.has(id)));
-      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed]));
-      renderAlerts();
-    }
+    if (wasOpen && !open) { dismissed.add(bannerIds); renderAlerts(); }
   }
   $("bell-btn").addEventListener("click", (e) => { e.stopPropagation(); setBell(!bellOpen()); });
   document.addEventListener("click", (e) => {
@@ -2441,9 +2372,7 @@
     renderBoardNotice();
   }
 
-  // The banner only features alerts for lines you use (the selected station,
-  // its destination and your home station); everything else sits behind a
-  // quiet "N alerts on other lines".
+  // Alerts for the lines you use come first; the rest sit behind a quiet "N alerts on other lines".
   function renderAlerts() {
     const alerts = state.alerts || [];
     const box = $("alerts");
@@ -2534,7 +2463,7 @@
     const hits = view.alerts === "off" ? []
       : (state.alerts || []).filter((a) => (a.schedule_change && a.routes.some((r) => routes.has(r.id))) || atHere(a))
         .sort((x, y) => (noticeHidden.has(x.id) - noticeHidden.has(y.id))   // ones you haven't hidden first
-          || ((y.schedule_change ? 1 : 0) - (x.schedule_change ? 1 : 0)));
+          || (!!y.schedule_change - !!x.schedule_change));
     noticeIds = hits.map((a) => a.id);
     // Hidden once swiped away / ✕'d, until an alert we haven't hidden shows up.
     const show = hits.length && !hits.every((a) => noticeHidden.has(a.id));
@@ -2544,25 +2473,19 @@
     const first = hits[0];
     const lines = [...new Set(hits.filter((a) => a.schedule_change).flatMap((a) => a.routes.filter((r) => routes.has(r.id)).map((r) => r.short_name)))];
     const stn = !(first.schedule_change && lines.length) && state.stationById.get(atHere(first));
+    const who = stn ? stn.name : lines.join(", ");
+    // Metra's alerts often start with the station's name already.
+    const lead = first.header.toLowerCase().startsWith(who.toLowerCase()) ? "" : `<b>${esc(who)}:</b> `;
     const badge = first.schedule_change ? '<span class="badge schedchg">Schedule change</span>' : '<span class="badge stn">At this station</span>';
     $("board-notice-main").innerHTML = `${badge}
-      <span class="txt">${(() => {
-        const who = stn ? stn.name : lines.join(", ");
-        // Metra's alerts often start with the station's name already.
-        return first.header.toLowerCase().startsWith(who.toLowerCase()) ? "" : `<b>${esc(who)}:</b> `;
-      })()}${esc(first.header)}</span>
+      <span class="txt">${lead}${esc(first.header)}</span>
       ${hits.length > 1 ? `<span class="more">+${hits.length - 1}</span>` : ""}`;
     el.title = hits.map((a) => a.header).join("\n");
   }
-  // Hidden schedule-change strips (alert ids), kept on this device.
-  const NOTICE_KEY = "metra.notice.hidden";
   let noticeIds = [];
-  let noticeHidden = new Set();
-  try { noticeHidden = new Set(JSON.parse(localStorage.getItem(NOTICE_KEY) || "[]")); } catch (e) { /* ignore */ }
+  const noticeHidden = hiddenAlerts("metra.notice.hidden");
   function hideNotice() {
-    const live = new Set((state.alerts || []).map((a) => a.id));
-    noticeHidden = new Set([...noticeHidden, ...noticeIds].filter((id) => live.has(id)));
-    localStorage.setItem(NOTICE_KEY, JSON.stringify([...noticeHidden]));
+    noticeHidden.add(noticeIds);
     const el = $("board-notice");
     if (el.style.opacity === "0") el.hidden = true;  // already swiped off screen
     else leave(el);
@@ -2609,28 +2532,19 @@
   async function refreshStatus() {
     try { state.status = await api("/api/status"); state.unreachable = false; } catch (e) { state.unreachable = !(e.message || "").includes("HTTP"); return false; }
     const s = state.status;
-    if (s.timezone !== state.tz) { state.tz = s.timezone; timeFmt = null; dateTimeFmt = null; }
+    if (s.timezone !== state.tz) { state.tz = s.timezone; formats = {}; }
     state.interval = Math.max(30, s.realtime_interval || 30);
-    const pill = $("mode-pill");
-    pill.classList.remove("live", "warn");
+    const age = s.realtime_age;
     if (s.mode === "schedule-only") {
-      pill.textContent = "Schedule only";
-      pill.title = "No METRA_API_TOKEN configured; showing scheduled times.";
+      setPill("Schedule only", "No METRA_API_TOKEN configured; showing scheduled times.");
     } else if (s.realtime_live) {
-      const age = s.realtime_age;
-      pill.classList.add("live");
-      if (age != null && age >= 90) {
-        pill.textContent = `Live · ${Math.round(age / 60)} min old`;
-        pill.classList.add("warn");
-      } else {
-        pill.textContent = "Live";
-      }
-      pill.title = age != null ? `Realtime data from Metra, ${Math.round(age)}s old` : "Realtime data from Metra";
+      const title = age != null ? `Realtime data from Metra, ${Math.round(age)}s old` : "Realtime data from Metra";
+      if (age >= 90) setPill(`Live · ${Math.round(age / 60)} min old`, title, "live", "warn");
+      else setPill("Live", title, "live");
     } else {
-      pill.textContent = s.realtime_age != null ? `Realtime stale (${Math.round(s.realtime_age / 60)} min)` : "Realtime unavailable";
-      pill.classList.add("warn");
       const errs = Object.entries(s.feeds || {}).filter(([, f]) => f.error).map(([n, f]) => `${n}: ${f.error}`);
-      pill.title = errs.join("\n") || "Waiting for realtime data; showing schedule.";
+      setPill(age != null ? `Realtime stale (${Math.round(age / 60)} min)` : "Realtime unavailable",
+        errs.join("\n") || "Waiting for realtime data; showing schedule.", "warn");
     }
     $("data-version").textContent = s.static_version ? `Schedule version: ${s.static_version}.` : "";
     if (s.static_loaded && state.stations.length) refreshProfile();
@@ -2656,8 +2570,7 @@
 
   // ---------- boot ----------
   async function boot() {
-    // Ask for everything at once (one round trip instead of four in a row);
-    // only if the server is still downloading the schedule do we wait and ask again.
+    // Ask for everything at once, and again only if the server is still downloading the schedule.
     const fetchAll = () => [
       api("/api/stations").catch(() => null),
       api("/api/settings").catch(() => null),
@@ -2673,8 +2586,7 @@
       pending = fetchAll();
     }
     showEmpty("");
-    // The board needs only the stations and settings; the line shapes (the
-    // biggest answer) are for the map, and are waited for once the board is on its way.
+    // The board needs only the stations and settings; the line shapes (the biggest answer) are for the map.
     let [stations, settings] = await Promise.all(pending.slice(0, 2));
     if (!Array.isArray(stations) || !stations.length) stations = await api("/api/stations");
     state.stations = stations;
@@ -2695,7 +2607,6 @@
     // selectStation asks for the board and the map's trains.
     if (state.station && state.stationById.has(state.station)) selectStation(state.station, { pan: false });
     else { state.station = null; refreshDepartures(); refreshTrains(); }
-    // The board comes first; the map gets its data right after.
     mapView.setStations(stations);
     if (!$("map-head").hidden) renderMapHead();
     const lines = await pending[2];
@@ -2707,8 +2618,7 @@
     CTA.start();
     setTimeout(mapView.observe, 4000);  // in case no board comes (e.g. no station yet)
 
-    // Poll only while the app is on screen: a hidden tab or locked phone
-    // uses no data. Coming back refreshes immediately. (cta.js polls the CTA side.)
+    // Poll only while the app is on screen: a hidden tab or locked phone uses no data. (cta.js polls the CTA side.)
     const tick = () => { if (!CTA.active()) { refreshTrains(); refreshDepartures(); refreshAlerts(); } };
     // Ask just after the server's own poll of Metra (every realtime_interval, plus
     // a quarter second), so each answer carries the newest data instead of data up
@@ -2752,35 +2662,36 @@
 
   // The CTA side (cta.js) shares these; it takes over the board and map while it's on.
   Schedule.init({
-    api, esc, chip, enter, leave, reduceMotion, serverNow,
+    api, esc, chip, fullPage, reduceMotion, serverNow,
     tz: () => state.tz,
-    routes: () => ((state.status && state.status.routes) || []).slice().sort((a, b) => String(a.short_name).localeCompare(String(b.short_name))),
+    routes: sortedRoutes,
     station: () => state.station,
-    homeStation: () => state.home && state.home.home_station,
-    workStation: () => state.home && state.home.work_station,
+    homeStation: () => state.home.home_station,
+    workStation: () => state.home.work_station,
   });
   HistoryPage.init({
-    api, esc, chip, enter, leave, serverNow,
+    api, esc, chip, fullPage, serverNow,
     tz: () => state.tz,
     // "My lines": your commute's lines: those serving both home and work (just home's with no work set).
     myRoutes: () => {
-      const routes = (id) => ((id && state.stationById.get(id)) || {}).routes || [];
-      const home = routes(state.home && state.home.home_station), work = routes(state.home && state.home.work_station);
+      const routes = (id) => (state.stationById.get(id) || {}).routes || [];
+      const home = routes(state.home.home_station), work = routes(state.home.work_station);
       const both = home.filter((r) => work.includes(r));
       return both.length ? both : home;
     },
   });
   CTA.init({
-    api, esc, chip, enter, toast, putJson, fmtTime, fmtDateTime, bigTime, untilText, serverNow, lineView, lineViewToggle, runningRow,
-    boardCount: () => boardCount(), mapTrainsAll: () => view.mapTrains === "all", trainsWanted, updateClear: () => updateClear(), openCommute: () => openCommute(),
+    api, esc, chip, routeChip, toast, saveSettings, setPill, popupHtml, defaultDirection, fmtTime, fmtDateTime, untilText, serverNow,
+    countdown, tripData, MAP_TITLE, boardRow, lineCard, linePill, DIRECTIONS, dirToggle, heroHtml, timetableRow, trainNumber, linePage,
+    boardCount, mapTrainsAll: () => view.mapTrains === "all", trainsWanted,
     hidePickers: () => $("hide-pickers-btn").click(),
-    setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead,
+    setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead, renderTtChips,
     tab: () => state.tab,
     savedAt: () => state.savedAt,
     selectedTrip: () => state.selectedTrip,
     pickersShown: () => state.tab === "timetable" || !pickersHidden() || pickersOpen,
     setAlerts: (list) => { state.alerts = list; renderAlerts(); },
-    pickTrain: (trip, route) => pickTrain(trip, route),
+    pickTrain,
     // Back to Metra: its lines, stations, trains and board again.
     onMetra: () => {
       state.selectedTrip = null;

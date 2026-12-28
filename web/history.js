@@ -1,27 +1,22 @@
-/* On-time history page (#history): Metra trains day by day, from the server's
-   daily summaries. Two views:
-   - all trains (or your lines): the share on time each day, the period's
-     totals, and the worst days;
-   - one train (opened from its sheet): how late it reached its last stop each
-     day, with cancelled days marked.
-   One series per chart, a bar per day, a tooltip on hover or focus, and the
-   same numbers as a table underneath. */
+/* On-time history page (#history): Metra trains day by day, from the server's daily
+   summaries: all trains (or your lines), or one train opened from its sheet. A bar per
+   day, a tooltip on hover or focus, and the same numbers as a table underneath. */
 (() => {
   const $ = (id) => document.getElementById(id);
-  let host = null;
+  let host = null, page = null;
   const st = { days: 90, lines: "mine", train: null, req: 0, data: null };
   const ON_TIME_MIN = 6;  // Metra: under 6 minutes late is on time
 
   function init(h) {
     host = h;
-    $("hist-back").addEventListener("click", close);
+    page = host.fullPage("history");
+    $("hist-back").addEventListener("click", page.close);
     $("hist-range").addEventListener("change", (e) => { st.days = Number(e.target.value); load(); });
     $("hist-lines").addEventListener("change", (e) => { st.lines = e.target.value; load(); });
     $("hist-body").addEventListener("click", (e) => {
       const b = e.target.closest("[data-hist-all]");
       if (b) { st.train = null; load(); }
     });
-    window.addEventListener("hashchange", () => { if (location.hash !== "#history" && !$("history-page").hidden) hide(); });
     let resize = null;
     window.addEventListener("resize", () => { clearTimeout(resize); resize = setTimeout(() => { if (!$("history-page").hidden) render(); }, 150); });
   }
@@ -29,22 +24,8 @@
   // train: {route, train} for one train; nothing for all trains.
   function open(train) {
     st.train = train && train.route && train.train ? train : null;
-    const page = $("history-page");
-    if (page.hidden) {
-      document.body.classList.add("history-open");
-      window.scrollTo(0, 0);
-      host.enter(page);
-      // From a train's sheet (#train): take its place, so Back returns to the board.
-      if (location.hash === "#train") history.replaceState({ history: 1 }, "", "#history");
-      else if (location.hash !== "#history") history.pushState({ history: 1 }, "", "#history");
-    }
+    page.open();
     load();
-  }
-  function close() {
-    if (location.hash === "#history") history.back(); else hide();
-  }
-  function hide() {
-    host.leave($("history-page"), () => document.body.classList.remove("history-open"));
   }
 
   async function load() {

@@ -1,9 +1,8 @@
 /* CTA 'L' side of Next Stop: shown when the Metra | CTA switch is on CTA.
  *
- * Kept apart from Metra: CTA station ids, its own home/work (saved on the
- * server in cta-settings.json) and its own choices on this device (cta.*).
- * It shares the page with app.js: the same tabs, board, map and train sheet.
- * app.js calls CTA.init(host) with the helpers it shares, and checks
+ * It has its own stations, home/work (kept by the server in cta-settings.json) and choices
+ * on this device (cta.*), but shares the page with app.js: the same tabs, board, map and
+ * train sheet. app.js passes the helpers it shares to CTA.init(host), and checks
  * CTA.active() to stand aside while CTA is showing.
  */
 (function () {
@@ -26,14 +25,15 @@
   const esc = (s) => host.esc(s);
   const lineOf = (rid) => st.lines.find((l) => l.id === rid) || { id: rid, short_name: rid, color: "#565a5c", text_color: "#fff" };
   const chipFor = (rid) => { const l = lineOf(rid); return host.chip(l.short_name, l.color, l.text_color); };
-  const minsText = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`);
   function untilHtml(x, now) {
     const m = Math.max(0, Math.round((x.time - now) / 60));
-    if (x.due || m === 0) return "<b>Due</b>";
-    return m < 60 ? `<b>${m}</b><small>min</small>` : `<b>${Math.floor(m / 60)}</b><small>hr${m % 60 ? ` ${m % 60}m` : ""}</small>`;
+    return host.countdown(x.due ? 0 : m, "Due");
   }
   const badge = (x) => (x.delayed ? '<span class="badge cancel" title="CTA says this train is delayed">Delayed</span>'
     : x.live ? '<span class="badge live">Live</span>' : '<span class="badge sched">Scheduled</span>');
+  // In timetables: CTA doesn't say how late a train is, only that it's tracked live or delayed.
+  const liveText = (x) => (x.delayed ? '<span class="delay late" title="CTA says this train is delayed">Delayed</span>'
+    : x.live ? '<span class="delay ontime" title="Live from CTA Train Tracker">Live</span>' : "");
   const dayWord = { weekday: "weekdays", saturday: "Saturdays", sunday: "Sundays" };
   function historyHtml(h) {
     if (!h) return "";
@@ -43,8 +43,7 @@
     const title = `Last ${h.days} days, ${dayWord[h.day_type] || h.day_type} around this time. On time = no wait more than twice the scheduled gap.`;
     return `<div class="cta-hist" title="${esc(title)}">${parts.join(" · ")}</div>`;
   }
-  // Run numbers come straight from Train Tracker: escape them wherever they go into HTML.
-  const tripId = (run) => `cta:${run}`;
+  const tripId = (run) => (run ? `cta:${run}` : null);
   // A scheduled train that isn't running yet (no run number): which group, a station it
   // calls at, when, and its sign. Its sheet comes from the schedule (/api/cta/planned).
   const plannedId = (key, station, time, sign) => (key && station && time
@@ -101,7 +100,7 @@
   async function refreshBoard() {
     if (!st.active || !st.station) { st.board = null; return; }
     const id = st.station;
-    // "Trains on the board" in Settings, as on Metra (per line and direction here, 1-10).
+    // "Trains on the board" in Settings: per line and direction here, up to 10.
     const limit = Math.max(1, Math.min(10, host.boardCount()));
     const q = `station=${encodeURIComponent(id)}${st.dest ? `&to=${encodeURIComponent(st.dest)}` : ""}&limit=${limit}`;
     try {
@@ -112,7 +111,7 @@
   async function refreshTimetable() {
     if (st.active && st.ttLine) return refreshLine();
     if (!st.active || !st.station) { st.timetable = null; return; }
-    // Like Metra's timetable: every train from the station; "Going to" is for Next trains.
+    // Every train from the station: "Going to" is for Next trains.
     const id = st.station;
     try {
       const d = await host.api(`/api/cta/timetable?station=${encodeURIComponent(id)}`);
@@ -129,8 +128,7 @@
     st.trains = d;
     const focus = host.mapView.lineFocus;
     // "Trains on the map" in Settings, as on Metra: with a Going to station, only the
-    // trains on their way from From to it (the ones on the board), unless "All trains",
-    // or a line is picked that doesn't run between the two: then all its trains show.
+    // trains on the board, unless a line that doesn't run between the two is picked.
     const tripLines = st.board && st.dest ? new Set(st.board.groups.map((g) => g.route_id)) : null;
     const offTrip = !!(focus && tripLines && !host.mapTrainsAll() && !tripLines.has(focus));
     const runs = st.board && st.dest && !host.mapTrainsAll() && !offTrip
@@ -144,7 +142,7 @@
     const note = $("map-note");
     note.textContent = d.source === "live"
       ? `${n} ${focus ? `${lineOf(focus).short_name} ` : ""}train${n === 1 ? "" : "s"}`
-        + (offTrip ? ` · not on your trip, so all shown` : "")
+        + (offTrip ? " · not on your trip, so all shown" : "")
         + ` · live positions${d.as_of ? ` · ${host.fmtDateTime(d.as_of)}` : ""}`
       : "No live CTA trains (add CTA_TRAIN_TRACKER_KEY on the server)";
     note.hidden = false;
@@ -161,8 +159,7 @@
     return st.alerts.map((a) => ({
       id: `cta-${a.id}`, header: a.headline, description: a.description, url: a.url,
       schedule_change: a.major || /reroute|no service|suspend|single-track|bus shuttle/i.test(`${a.impact} ${a.headline}`),
-      routes: a.routes.map((r) => { const l = lineOf(r); return { id: l.id, short_name: l.short_name, color: l.color, text_color: l.text_color }; }),
-      stations: a.stations,
+      routes: a.routes.map(lineOf),
     }));
   }
 
@@ -180,30 +177,31 @@
       : st.station && st.station === p.home_station && !st.dest ? "HOME" : "";
     $("board-tag").hidden = !tag;
     $("board-tag").textContent = tag;
-    const goHome = $("go-home-btn"), goWork = $("go-work-btn");
     $("go-home-text").textContent = p.home_station ? "Home" : "Set home";
     $("go-work-text").textContent = p.work_station ? "Work" : "Set work";
-    goHome.classList.toggle("is-on", tag === "TO HOME" || tag === "HOME");
-    goWork.classList.toggle("is-on", tag === "TO WORK");
+    $("go-home-btn").classList.toggle("is-on", tag === "TO HOME" || tag === "HOME");
+    $("go-work-btn").classList.toggle("is-on", tag === "TO WORK");
     $("cta-home-btn-text").textContent = p.home_station ? "Home" : "Set as home";
     $("cta-work-btn-text").textContent = p.work_station ? "Work" : "Set as work";
   }
 
+  // Under the board: CTA's credit, and whether these are live times.
+  function showCredit(d) {
+    $("data-line").hidden = false;
+    $("data-line").textContent = d.source === "live" ? d.credit
+      : `${d.error ? "Live CTA data unavailable, showing the schedule. " : "CTA schedule (no live data). "}${d.credit}`;
+  }
   // The status pill at the top: CTA's live data, not Metra's.
   function updatePill() {
-    const pill = $("mode-pill");
     // Whichever the open tab last loaded: the board, the timetable, or the map's trains.
     const shown = host.tab() === "timetable" ? st.timetable : st.board;
     const src = (shown && shown.source) || (st.trains && st.trains.source);
     const error = shown && shown.error;
-    pill.classList.remove("live", "warn");
-    if (host.savedAt()) { pill.textContent = "Offline"; pill.classList.add("warn"); pill.title = "No connection to the server; showing saved trains."; }
-    else if (src === "live") { pill.textContent = "Live"; pill.classList.add("live"); pill.title = "Live from CTA Train Tracker"; }
-    else if (src) {
-      pill.textContent = "Schedule only";
-      pill.title = error ? `CTA live data unavailable: ${error}` : "No CTA key on the server; showing the schedule.";
-      if (error) pill.classList.add("warn");
-    } else { pill.textContent = "CTA"; pill.title = ""; }
+    if (host.savedAt()) host.setPill("Offline", "No connection to the server; showing saved trains.", "warn");
+    else if (src === "live") host.setPill("Live", "Live from CTA Train Tracker", "live");
+    else if (!src) host.setPill("CTA", "");
+    else if (error) host.setPill("Schedule only", `CTA live data unavailable: ${error}`, "warn");
+    else host.setPill("Schedule only", "No CTA key on the server; showing the schedule.");
   }
 
   function renderBoard() {
@@ -215,7 +213,7 @@
     const upd = $("board-updated");
     if (!st.station) {
       list.innerHTML = "";
-      host.showEmpty(st.profile && (st.profile.home_station || st.profile.work_station)
+      host.showEmpty(st.profile.home_station || st.profile.work_station
         ? "Search for a station above, tap one on the map, or tap Home / Work."
         : "Search for a station above, or tap one on the map.");
       upd.textContent = "";
@@ -224,84 +222,55 @@
     if (!d) { list.innerHTML = ""; host.showEmpty("Loading…"); return; }
     host.showEmpty(d.groups.length ? "" : st.dest ? "No direct trains to that station soon." : "No trains in the next few hours.");
     upd.textContent = d.source === "live" ? `CTA · ${host.fmtTime(d.as_of)}` : "CTA schedule";
-    const sel = host.selectedTrip();
-    if (st.dest) { renderTrips(d, now, sel); return; }
-    // Which way each card goes, at the right of its header, like Metra's; downtown (where
-    // that means nothing) the platform instead.
-    const DIR = { inbound: "Toward downtown", outbound: "Away from downtown" };
-    list.innerHTML = setupCard() + d.groups.map((g) => {
-      const x = g.trains[0];
-      const arrives = (t) => (t.arrives ? ` · arrives ${esc(host.fmtTime(t.arrives))}` : "");
-      // "Then": time · destination, like Metra's.
-      const later = g.trains.slice(1).map((t) => `<button type="button" class="lc-pill${t.delayed ? " late" : ""}${sel === tripId(t.run) ? " selected" : ""}"${t.run ? ` data-trip="${esc(tripId(t.run))}" data-route="${esc(g.route_id)}"` : ""}><b>${esc(host.fmtTime(t.time))}</b> · ${esc(t.destination || g.label)}</button>`).join("");
-      const dest = g.destinations.length > 1 ? x.destination : g.label;
-      return `<li class="lc cta-lc${sel && sel === tripId(x.run) ? " selected" : ""}" style="--line:${esc(g.color)}">
-        <div class="lc-top">${host.chip(g.route_short, g.color, g.text_color)}<span class="lc-name">${esc(g.route_name)}</span><span class="lc-dir">${esc(DIR[g.direction] || g.platform || "")}</span></div>
-        <button type="button" class="lc-next"${x.run ? ` data-trip="${esc(tripId(x.run))}" data-route="${esc(g.route_id)}"` : ""} title="Show this train on the map">
-          <span class="lc-time">${host.bigTime(x.time)}</span>
-          <span class="lc-main"><span class="lc-dest">${esc(dest)}</span>
-            <span class="lc-status">${badge(x)}${x.run ? ` <span class="muted">#${esc(x.run)}</span>` : ""}${arrives(x)}</span></span>
-          <span class="lc-in">${untilHtml(x, now)}</span>
-        </button>
-        ${later ? `<div class="lc-later"><span class="muted">Then</span>${later}</div>` : ""}
-        ${historyHtml(g.history)}
-      </li>`;
-    }).join("");
-    const dl = $("data-line");
-    dl.hidden = false;
-    dl.textContent = d.source === "live" ? d.credit
-      : `${d.error ? "Live CTA data unavailable, showing the schedule. " : "CTA schedule (no live data). "}${d.credit}`;
+    const draw = st.dest ? tripRows : lineCards;
+    list.innerHTML = host.setupCardHtml(!!st.profile.home_station) + draw(d, now, host.selectedTrip());
+    showCredit(d);
   }
-
-  // With a Going to station: one row per trip, soonest first, like Metra's
-  // ("Arrives 12:34 PM · 28 min", line chip, status, run number).
-  function renderTrips(d, now, sel) {
-    const list = $("board-list");
+  function lineCards(d, now, sel) {
+    const directions = Object.fromEntries(host.DIRECTIONS);
+    return d.groups.map((g) => {
+      const x = g.trains[0], trip = tripId(x.run);
+      const number = x.run ? ` <span class="muted">#${esc(x.run)}</span>` : "";
+      return host.lineCard({
+        // Downtown, where a direction means nothing, the platform instead.
+        cls: " cta-lc", line: g, dir: directions[g.direction] || g.platform || "",
+        selected: !!trip && sel === trip, attrs: host.tripData(trip, g.route_id) + host.MAP_TITLE, time: x.time,
+        dest: g.destinations.length > 1 ? x.destination : g.label,
+        status: badge(x) + number + (x.arrives ? ` · arrives ${esc(host.fmtTime(x.arrives))}` : ""),
+        until: untilHtml(x, now),
+        later: g.trains.slice(1).map((t) => host.linePill(`${t.delayed ? " late" : ""}${t.run && sel === tripId(t.run) ? " selected" : ""}`,
+          host.tripData(tripId(t.run), g.route_id), t.time, t.destination || g.label)).join(""),
+        extra: historyHtml(g.history),
+      });
+    }).join("");
+  }
+  // With a Going to station: one row per trip, soonest first.
+  function tripRows(d, now, sel) {
     const to = nameOf(st.dest);
     const rows = d.groups.flatMap((g) => g.trains.map((t) => ({ ...t, g })))
-      .sort((a, b) => a.time - b.time).slice(0, Math.max(1, host.boardCount()));
-    list.innerHTML = setupCard() + rows.map((r) => {
-      const g = r.g, trip = r.run ? tripId(r.run) : null;
-      const ride = r.arrives ? Math.round((r.arrives - r.time) / 60) : null;
-      const status = r.delayed ? '<span class="badge cancel" title="CTA says this train is delayed">Delayed</span>'
-        : r.live ? '<span class="badge live">Live</span>' : '<span class="badge sched">Scheduled</span>';
+      .sort((a, b) => a.time - b.time).slice(0, host.boardCount());
+    return rows.map(({ g, ...r }) => {
+      const trip = tripId(r.run);
       const beyond = r.destination && r.destination !== to ? `<span class="beyond" title="Continues to ${esc(r.destination)}">→ ${esc(r.destination)}</span>` : "";
-      return `<li class="dep cta-dep${trip && sel === trip ? " selected" : ""}" style="--line:${esc(g.color)}"${trip ? ` data-trip="${esc(trip)}" data-route="${esc(g.route_id)}" title="Show this train on the map"` : ""}>
-        ${trip ? `<button type="button" class="dep-hit" aria-pressed="${sel === trip}" aria-label="${esc(`${host.fmtTime(r.time)} to ${r.destination || g.label}`)}: show on the map and its stops" title="Show this train on the map"></button>` : ""}<div class="timecol"><div class="time">${host.bigTime(r.time)}</div></div>
-        <div class="main"><div class="dest arr-head">${r.arrives ? `Arrives <b>${esc(host.fmtTime(r.arrives))}</b> <span class="trip">· ${ride} min</span>` : esc(r.destination || g.label)}</div>
-          <div class="meta">${host.chip(g.route_short, g.color, g.text_color)} ${status}${r.run ? ` <span class="muted">#${esc(r.run)}</span>` : ""}${beyond}</div></div>
-        <div class="mins">${untilHtml(r, now)}</div>
-      </li>`;
+      return host.boardRow({
+        cls: " cta-dep", color: g.color, trip, route: g.route_id, selected: !!trip && sel === trip, time: r.time,
+        label: `${host.fmtTime(r.time)} to ${r.destination || g.label}`,
+        main: `<div class="dest arr-head">${r.arrives ? `Arrives <b>${esc(host.fmtTime(r.arrives))}</b> <span class="trip">· ${Math.round((r.arrives - r.time) / 60)} min</span>` : esc(r.destination || g.label)}</div>
+          <div class="meta">${host.routeChip(g)} ${badge(r)}${r.run ? ` <span class="muted">#${esc(r.run)}</span>` : ""}${beyond}</div>`,
+        mins: untilHtml(r, now),
+      });
     }).join("");
-    const dl = $("data-line");
-    dl.hidden = false;
-    dl.textContent = d.source === "live" ? d.credit
-      : `${d.error ? "Live CTA data unavailable, showing the schedule. " : "CTA schedule (no live data). "}${d.credit}`;
   }
 
-  // Timetable tab: every train still to come today, laid out like Metra's (direction
-  // switch, one row per train). The next few trains of each line have live times.
+  // Timetable tab: every train still to come today, laid out like Metra's. The next few
+  // trains of each line have live times.
   st.ttDir = null;
-  // Same rule as Metra's timetable: toward downtown before the commute switch time
-  // (noon unless set), away from downtown after.
-  function defaultDir() {
-    const sw = (st.profile && st.profile.switch_time) || "12:00";
-    const hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/Chicago" })
-      .format(new Date(host.serverNow() * 1000));
-    return hm < sw ? "inbound" : "outbound";
-  }
   // The line chips above the timetable, like Metra's: "Station" (that station's trains)
   // or a line (its own page: trains on the way now, then still to start today).
   st.ttLine = null;
   st.lineDir = null;
   st.lineData = null;
-  function renderTtHead() {
-    const chip = (id, label, color) => `<button type="button" class="line-chip${st.ttLine === id ? " on" : ""}" data-route="${esc(id || "")}" role="tab" aria-selected="${st.ttLine === id}">${color ? `<i style="background:${esc(color)}"></i>` : ""}${esc(label)}</button>`;
-    $("tt-line-pin").innerHTML = chip(null, "📍 Station", null);
-    $("tt-line-chips").innerHTML = st.lines.map((l) => chip(l.id, l.short_name, l.color)).join("");
-    const on = $("tt-line-chips").querySelector(".line-chip.on");
-    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
+  const renderTtHead = () => host.renderTtChips(st.lines, st.ttLine);
   function setTtLine(rid) {
     if ((rid || null) === st.ttLine) return;
     st.ttLine = rid || null;
@@ -323,76 +292,35 @@
       if (rid === st.ttLine) { st.lineData = d; st.lineDir = d.direction; }
     } catch (e) { console.warn(e); }
   }
-  // Like Metra's "How far along" bar: time since the train started over its whole run.
+  const ctaUpdated = (d) => ["CTA", d.as_of, "When CTA last updated this data"];
+  const originName = (t) => (t.origin === "Loop" ? "Loop" : nameOf(t.origin_id, t.origin));
   function renderLine() {
-    const tt = $("tt"), d = st.lineData, now = host.serverNow();
-    const l = lineOf(st.ttLine);
+    const d = st.lineData, now = host.serverNow(), l = lineOf(st.ttLine);
     renderTtHead();
     $("board-updated").textContent = d && d.source === "live" ? `CTA ${host.fmtDateTime(d.as_of)}` : "CTA schedule";
-    if (!d) { tt.innerHTML = ""; host.showEmpty("Loading…"); return; }
+    if (!d) { $("tt").innerHTML = ""; host.showEmpty("Loading…"); return; }
     host.showEmpty("");
-    const running = d.trains.filter((t) => t.running);
-    const later = d.trains.filter((t) => !t.running);
-    const counts = [running.length ? `${running.length} on the way` : "", later.length ? `${later.length} more today` : ""]
-      .filter(Boolean).join(" · ") || "No more trains today";
-    const html = [`<div class="lt-hero" style="--line:${esc(l.color)}">
-        <div class="lt-name">${host.chip(l.short_name, l.color, l.text_color)}<b>${esc(d.route_name || l.name || "")}</b></div>
-        <div class="lt-sub">${esc(counts)}${d.as_of ? ` · <span title="When CTA last updated this data">CTA data ${esc(host.fmtDateTime(d.as_of))}</span>` : ""}</div>
-      </div>
-      <div class="lt-dir" role="group" aria-label="Direction">${d.directions.map((x) =>
-        `<button type="button" data-cta-ldir="${esc(x.id)}" aria-pressed="${x.id === d.direction}">${esc(x.label)}</button>`).join("")}</div>`];
     const label = (d.directions.find((x) => x.id === d.direction) || {}).label || "";
-    if (!d.trains.length) {
-      html.push(`<p class="muted tt-none">No more ${esc(l.short_name)} Line trains ${esc(label.toLowerCase())} today.</p>`);
-      tt.innerHTML = html.join("");
-      return;
-    }
-    // CTA doesn't say how late a train is: Live (green) or Delayed (red), where Metra says "3 min late".
-    const status = (t) => (t.delayed ? '<span class="delay late" title="CTA says this train is delayed">Delayed</span>'
-      : t.live ? '<span class="delay ontime" title="Live from CTA Train Tracker">Live</span>' : '<span class="tt-sched">Scheduled</span>');
     const sel = host.selectedTrip();
-    const compact = host.lineView() === "list";
-    if (running.length) {
-      html.push(`<h3 class="lt-head"><span class="lt-live"></span>On the way now${host.lineViewToggle()}</h3>${compact ? '<ol class="lt-list lt-running">' : '<div class="lt-cards">'}`);
-      for (const t of running) {
-        const span = Math.max(60, t.dest_time - t.origin_time);
-        const pct = Math.max(3, Math.min(97, ((now - t.origin_time) / span) * 100));
-        if (compact) {
-          html.push(host.runningRow({ ...t, next_stop: t.next_stop ? nameOf(t.next_id, t.next_stop) : null }, pct,
-            t.delayed ? "late" : "ontime", status(t), ` data-route="${esc(st.ttLine)}"`));
-          continue;
-        }
-        html.push(`<div class="lt-card${sel === t.trip_id ? " selected" : ""}" data-trip="${esc(t.trip_id)}" data-route="${esc(st.ttLine)}">
-          <div class="lt-card-top"><b>#${esc(t.train)} to ${esc(t.destination || "")}</b>${status(t)}</div>
-          <div class="lt-bar ${t.delayed ? "late" : "ontime"}"><span style="width:${pct.toFixed(1)}%"></span></div>
-          <div class="lt-card-foot">
-            <span class="muted">${esc(t.origin === "Loop" ? "Loop" : nameOf(t.origin_id, t.origin))} ${esc(host.fmtTime(t.origin_time))}</span>
-            ${t.next_stop ? `<span class="lt-next"><span class="muted">Next</span> <b>${esc(nameOf(t.next_id, t.next_stop))}</b></span>` : ""}
-            <b class="lt-arr" title="Arrives ${esc(t.destination || "")}">${esc(host.fmtTime(t.dest_time))}</b>
-          </div>
-        </div>`);
-      }
-      html.push(compact ? "</ol>" : "</div>");
-    }
-    if (later.length) {
-      html.push(`<h3 class="lt-head">${running.length ? "Later today" : "Still to come today"}</h3><ol class="lt-list">`);
-      for (const t of later) {
+    host.linePage({
+      trains: d.trains.map((t) => ({ ...t, origin: originName(t), next_stop: t.next_stop && nameOf(t.next_id, t.next_stop) })), now,
+      hero: { color: l.color, name: `${chipFor(l.id)}<b>${esc(d.route_name || l.name || "")}</b>`, updated: ctaUpdated(d) },
+      toggle: host.dirToggle("cta-ldir", d.directions.map((x) => [x.id, x.label]), d.direction),
+      none: `No more ${l.short_name} Line trains ${label.toLowerCase()} today.`,
+      running: (t) => ({
+        status: liveText(t) || '<span class="tt-sched">Scheduled</span>', cls: t.delayed ? "late" : "ontime",
+        attrs: ` data-route="${esc(st.ttLine)}"`, selected: sel === t.trip_id,
+      }),
+      later: (t) => {
         const m = Math.round((t.origin_time - now) / 60);
-        const from = t.origin === "Loop" ? "Loop" : nameOf(t.origin_id, t.origin);
-        html.push(`<li class="lt-row"${plannedAttr(plannedId(t.key, t.origin_id, t.origin_time, t.destination))}>
-          <span class="lt-time">${host.bigTime(t.origin_time)}</span>
-          <span class="lt-main"><span>${esc(t.destination || "")} <span class="muted small">from ${esc(from)}</span></span>
-            <span class="muted small">${t.dest_time ? `arrives <b>${esc(host.fmtTime(t.dest_time))}</b>` : ""}</span></span>
-          <span class="lt-in">${m > 0 ? host.untilText(m) : ""}</span>
-        </li>`);
-      }
-      html.push("</ol>");
-    }
-    tt.innerHTML = html.join("");
-    const dl = $("data-line");
-    dl.hidden = false;
-    dl.textContent = d.source === "live" ? d.credit
-      : `${d.error ? "Live CTA data unavailable, showing the schedule. " : "CTA schedule (no live data). "}${d.credit}`;
+        return host.timetableRow({
+          attrs: plannedAttr(plannedId(t.key, t.origin_id, t.origin_time, t.destination)), time: t.origin_time,
+          main: `${esc(t.destination || "")} <span class="muted small">from ${esc(t.origin)}</span>`,
+          sub: t.dest_time ? `arrives <b>${esc(host.fmtTime(t.dest_time))}</b>` : "", until: m > 0 ? host.untilText(m) : "",
+        });
+      },
+    });
+    if (d.trains.length) showCredit(d);
   }
   function renderTimetable() {
     if (!st.active) return;
@@ -410,54 +338,35 @@
     const from = nameOf(st.station);
     // Downtown (in the Loop) "toward downtown" means nothing: one list.
     const split = !d.downtown && d.departures.some((r) => r.direction);
-    const dir = split ? (st.ttDir || (st.ttDir = defaultDir())) : null;
+    const dir = split ? (st.ttDir || (st.ttDir = host.defaultDirection(st.profile.switch_time))) : null;
     const rows = d.departures.filter((r) => !split || r.direction === dir);
-    // The station's lines (as Metra's summary shows them): chips when there are one or two.
-    const here = (st.byId.get(st.station) || {}).routes || [];
-    const lines = here.map(lineOf);
+    const lines = ((st.byId.get(st.station) || {}).routes || []).map(lineOf);
     const many = new Set(rows.map((r) => r.route_id)).size > 1;
-    const color = (lines[0] && lines[0].color) || "var(--accent)";
     const left = rows.length;
-    const counts = left ? `${left} train${left === 1 ? "" : "s"} left today · last ${host.fmtTime(rows[left - 1].time)}` : "No more trains today";
-    const html = [`<div class="lt-hero" style="--line:${esc(color)}">
-        <div class="lt-sub lt-sub-only">${lines.length <= 2 ? lines.map((l) => host.chip(l.short_name, l.color, l.text_color)).join("") + " " : ""}${esc(counts)}${d.as_of ? ` · <span title="When CTA last updated this data">CTA data ${esc(host.fmtDateTime(d.as_of))}</span>` : ""}</div>
-      </div>`];
-    if (split) {
-      html.push(`<div class="lt-dir" role="group" aria-label="Direction">
-        <button type="button" data-cta-dir="inbound" aria-pressed="${dir === "inbound"}">Toward downtown</button>
-        <button type="button" data-cta-dir="outbound" aria-pressed="${dir === "outbound"}">Away from downtown</button>
-      </div>`);
-    }
-    if (!rows.length) {
+    const html = [host.heroHtml({
+      color: lines.length ? lines[0].color : "var(--accent)", chips: lines.length <= 2 ? lines.map((l) => chipFor(l.id)).join("") : "",
+      counts: left ? `${left} train${left === 1 ? "" : "s"} left today · last ${host.fmtTime(rows[left - 1].time)}` : "No more trains today",
+      updated: ctaUpdated(d),
+    })];
+    if (split) html.push(host.dirToggle("cta-dir", host.DIRECTIONS, dir));
+    if (!left) {
       const where = split ? ` ${dir === "inbound" ? "toward" : "away from"} downtown` : "";
       html.push(`<p class="muted tt-none">No more trains${where} from ${esc(from)} today.</p>`);
     } else {
       const sel = host.selectedTrip();
-      const next = rows[0];
-      html.push('<ol class="lt-list tt-list">');
-      for (const r of rows) {
+      html.push(`<ol class="lt-list tt-list">${rows.map((r, i) => {
         const mins = Math.round((r.time - now) / 60);
-        // Like Metra's "On time" / "9 min late". CTA doesn't say how late, only whether a
-        // train is tracked live or flagged as delayed.
-        const status = r.delayed ? '<span class="delay late" title="CTA says this train is delayed">Delayed</span>'
-          : r.live ? '<span class="delay ontime" title="Live from CTA Train Tracker">Live</span>' : "";
         const arr = r.final_arrival ? `arrives <b>${esc(host.fmtTime(r.final_arrival))}</b>` : "";
-        const trip = r.run ? ` data-trip="${esc(tripId(r.run))}" data-route="${esc(r.route_id)}"`
-          : plannedAttr(plannedId(r.key, st.station, r.time, r.destination));
-        html.push(`<li class="lt-row${r === next ? " next" : ""}${r.run && sel === tripId(r.run) ? " selected" : ""}"${trip}>
-          <span class="lt-time">${host.bigTime(r.time)}</span>
-          <span class="lt-main"><span>${many ? host.chip(r.route_short, r.color, r.text_color) + " " : ""}${esc(r.destination || r.route_name)}${r.run ? ` <span class="muted small">#${esc(r.run)}</span>` : ""}</span>
-            <span class="muted small">${[arr, status].filter(Boolean).join(" · ")}</span></span>
-          <span class="lt-in">${r.due || mins <= 0 ? "Now" : host.untilText(mins)}</span>
-        </li>`);
-      }
-      html.push("</ol>");
+        return host.timetableRow({
+          cls: `${i === 0 ? " next" : ""}${r.run && sel === tripId(r.run) ? " selected" : ""}`,
+          attrs: r.run ? host.tripData(tripId(r.run), r.route_id) : plannedAttr(plannedId(r.key, st.station, r.time, r.destination)),
+          time: r.time, main: `${many ? `${host.routeChip(r)} ` : ""}${esc(r.destination || r.route_name)}${host.trainNumber(r.run)}`,
+          sub: [arr, liveText(r)].filter(Boolean).join(" · "), until: r.due || mins <= 0 ? "Now" : host.untilText(mins),
+        });
+      }).join("")}</ol>`);
     }
     tt.innerHTML = html.join("");
-    const dl = $("data-line");
-    dl.hidden = false;
-    dl.textContent = d.source === "live" ? d.credit
-      : `${d.error ? "Live CTA data unavailable, showing the schedule. " : "CTA schedule (no live data). "}${d.credit}`;
+    showCredit(d);
   }
   $("tt").addEventListener("click", (e) => {
     if (!st.active) return;
@@ -481,18 +390,19 @@
 
   // ---------- station picker (From / Going to) ----------
   const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, "");
-  function matches(q, onlyIds) {
+  function matches(q) {
     const raw = q.trim().toLowerCase(), nq = norm(q);
     const lineIds = new Set(st.lines.filter((l) => nq && (norm(l.id) === nq || norm(l.short_name).startsWith(nq) || norm(l.name).startsWith(nq))).map((l) => l.id));
-    const out = [];
-    for (const s of st.stations) {
-      if (onlyIds && !onlyIds.has(s.id)) continue;
+    // Best match first: the start of the name, then anywhere in it, then a line. -1: no match.
+    const score = (s) => {
       const name = s.display.toLowerCase();
-      let score = !nq ? 1 : name.startsWith(raw) ? 0 : (name.includes(raw) || norm(s.name).includes(nq)) ? 1 : s.routes.some((r) => lineIds.has(r)) ? 2 : -1;
-      if (score >= 0) out.push([score, s]);
-    }
-    out.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name));
-    return out.map((x) => x[1]);
+      if (!nq) return 1;
+      if (name.startsWith(raw)) return 0;
+      if (name.includes(raw) || norm(s.name).includes(nq)) return 1;
+      return s.routes.some((r) => lineIds.has(r)) ? 2 : -1;
+    };
+    return st.stations.map((s) => [score(s), s]).filter(([n]) => n >= 0)
+      .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, s]) => s);
   }
   function pickerFor(inputId, listId, getValue, onSelect, allowClear) {
     const input = $(inputId), list = $(listId);
@@ -525,9 +435,9 @@
   }
   let fromPick, toPick;
   function renderPicker() {
-    const show = !st.station || host.pickersShown();
-    $("cta-picker").hidden = !show;
-    if (fromPick) { fromPick.sync(); toPick.sync(); }
+    $("cta-picker").hidden = !!st.station && !host.pickersShown();
+    fromPick.sync();
+    toPick.sync();
   }
 
   // ---------- actions ----------
@@ -541,23 +451,23 @@
     refreshTrains();
     syncPlaces();
   }
-  function selectStation(id, opts = {}) {
-    if (!st.byId.has(id)) return;
-    st.station = id;
-    if (st.dest === id) st.dest = null;
-    save();
-    st.board = null; st.timetable = null;
-    render();
-    if (opts.pan !== false) { const s = st.byId.get(id); host.mapView.flyTo(s.lat, s.lon); }
-    refreshAll();
-  }
-  function selectDest(id) {
-    st.dest = id && st.byId.has(id) && id !== st.station ? id : null;
-    save();
+  // Show another station (and Going to).
+  function show(station, dest) {
+    if (station !== st.station) st.timetable = null;
+    st.station = station;
+    st.dest = dest;
     st.board = null;
+    save();
     render();
     refreshAll();
   }
+  function selectStation(id, opts = {}) {
+    const s = st.byId.get(id);
+    if (!s) return;
+    show(id, st.dest === id ? null : st.dest);
+    if (opts.pan !== false) host.mapView.flyTo(s.lat, s.lon);
+  }
+  const selectDest = (id) => show(st.station, st.byId.has(id) && id !== st.station ? id : null);
   function clear() {
     st.station = null; st.dest = null; save();
     st.board = null; st.timetable = null;
@@ -567,15 +477,11 @@
     host.mapView.fitLines();
   }
   function swap() {
-    if (!st.station || !st.dest) return;
-    [st.station, st.dest] = [st.dest, st.station];
-    save(); st.board = null; render(); refreshAll();
+    if (st.station && st.dest) show(st.dest, st.station);
   }
   async function saveProfile(values, what) {
     try {
-      const r = await host.putJson("/api/cta/settings", values);
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
-      st.profile = await r.json();
+      st.profile = await host.saveSettings("/api/cta/settings", values);
       host.toast(`CTA ${what} saved`);
     } catch (e) { alert(`Couldn't save the CTA ${what}: ${e.message}`); }
     render(); syncPlaces();
@@ -585,17 +491,14 @@
   async function saveCommute(values) {
     await saveProfile(values, "commute");
     const leg = st.profile.leg;
-    if (leg && st.byId.has(leg.from)) { st.station = leg.from; st.dest = leg.to || null; save(); }
-    st.board = null; st.timetable = null; render(); refreshAll();
+    if (leg && st.byId.has(leg.from)) show(leg.from, leg.to || null);
+    else show(st.station, st.dest);
   }
   // Stations for the commute editor's search: name, line chips.
   function suggest(q) {
-    return matches(q).slice(0, 120).map((s) => ({ id: s.id, name: s.display, routes: s.routes,
-      chips: s.routes.map((r) => { const l = lineOf(r); return host.chip(l.short_name, l.color, l.text_color); }).join("") }));
+    return matches(q).slice(0, 120).map((s) => ({ id: s.id, name: s.display, routes: s.routes, chips: s.routes.map(chipFor).join("") }));
   }
   const stationName = (id) => (st.byId.get(id) || {}).display || "";
-  // "Set up your commute" on the board when CTA has no home yet: the same card as Metra's.
-  const setupCard = () => host.setupCardHtml(!!(st.profile && st.profile.home_station));
 
   // Home / Work on the board: the commute that way, or set it from the current station.
   function goTrip(kind) {
@@ -605,11 +508,10 @@
     if (!target) {
       if (!st.station) { $("cta-from").focus(); return; }
       if (st.station === other) { alert(`That's your CTA ${kind === "home" ? "work" : "home"} station.`); return; }
-      saveProfile(kind === "home" ? { home_station: st.station } : { work_station: st.station }, `${kind} station`);
+      saveProfile({ [`${kind}_station`]: st.station }, `${kind} station`);
       return;
     }
-    if (other) { st.station = other; st.dest = target; } else { st.station = target; st.dest = null; }
-    save(); st.board = null; st.timetable = null; render(); refreshAll();
+    if (other) show(other, target); else show(target, null);
   }
   function syncPlaces() {
     if (!st.active) return;
@@ -619,25 +521,23 @@
 
   // ---------- train sheet (tap a train): CTA's follow data in the sheet's shape ----------
   function toTrip(d) {
+    const now = host.serverNow();
+    const stop = (s) => ({ station_id: s.station_id, name: nameOf(s.station_id, s.name), time: s.time, scheduled: null });
+    const line = { route_short: d.route_short, color: d.color, text_color: d.text_color, destination: d.destination, cta: true };
     if (d.planned) {
-      const now = host.serverNow();
-      const stops = d.stops.map((s) => ({ station_id: s.station_id, name: nameOf(s.station_id, s.name), time: s.time, scheduled: null, passed: s.time < now }));
       return {
-        trip_id: null, train: null, route_short: d.route_short, color: d.color, text_color: d.text_color,
-        destination: d.destination, stops, next_index: null, running: false, live: false, delay: null, cta: true,
-        status_html: '<span class="muted">Scheduled</span>',
+        ...line, trip_id: null, train: null, stops: d.stops.map((s) => ({ ...stop(s), passed: s.time < now })), next_index: null,
+        running: false, live: false, delay: null, status_html: '<span class="muted">Scheduled</span>',
       };
     }
-    const passed = (d.passed || []).map((s) => ({ station_id: s.station_id, name: nameOf(s.station_id, s.name), time: s.time, scheduled: null, passed: true }));
-    const ahead = d.stops.map((s) => ({ station_id: s.station_id, name: nameOf(s.station_id, s.name), time: s.time, scheduled: null }));
+    const passed = (d.passed || []).map((s) => ({ ...stop(s), passed: true }));
     const delays = d.delays_today || [];
     return {
-      trip_id: tripId(d.run), train: d.run, route_short: d.route_short, color: d.color, text_color: d.text_color,
-      destination: d.destination, stops: passed.concat(ahead), next_index: passed.length, running: true, live: true,
-      delay: d.delayed ? 360 : null, cta: true,
+      ...line, trip_id: tripId(d.run), train: d.run, stops: passed.concat(d.stops.map(stop)), next_index: passed.length,
+      running: true, live: true, delay: d.delayed ? 360 : null,
       status_html: d.delayed ? '<span class="badge cancel">Delayed</span>'
         : delays.length ? `<span class="muted">Delayed ${delays.length}× today</span>` : "On the move",
-      source_note: passed.some((s) => s.source === "estimated") ? "From CTA Train Tracker · earlier stops estimated" : "From CTA Train Tracker",
+      source_note: "From CTA Train Tracker",
     };
   }
   const tripPath = (id) => (id.startsWith("ctap:") ? `/api/cta/planned?${id.slice(5)}`
@@ -649,7 +549,7 @@
       ["Status", t.delayed ? '<span class="badge cancel">Delayed</span>' : t.due ? "Arriving" : "Live"]];
     const row = st.board && st.board.groups.flatMap((g) => g.trains).find((x) => x.run === t.run);
     const foot = row ? `<div class="popup-board"><span>At ${esc(nameOf(st.board.station.id))} <b>${esc(host.fmtTime(row.time))}</b></span></div>` : "";
-    return `<div class="popup"><h3>${chipFor(t.route_id)} ${esc(lineOf(t.route_id).name || "")}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${foot}<p class="muted small">Tap the train for every stop</p></div>`;
+    return host.popupHtml(`${chipFor(t.route_id)} ${esc(lineOf(t.route_id).name || "")}`, rows, `${foot}<p class="muted small">Tap the train for every stop</p>`);
   }
 
   // The map's corner credit names whose data is on it.
@@ -660,21 +560,25 @@
   }
 
   // ---------- switching ----------
+  const onScreen = () => document.visibilityState === "visible";
   function startTimers() {
     stopTimers();
     st.timers = [
-      setInterval(() => { if (document.visibilityState === "visible") refreshAll(); }, 30000),
-      setInterval(() => { if (document.visibilityState === "visible") refreshAlerts(); }, 120000),
-      setInterval(() => { if (document.visibilityState === "visible" && host.tab() !== "timetable") renderBoard(); }, 15000),
+      setInterval(() => { if (onScreen()) refreshAll(); }, 30000),
+      setInterval(() => { if (onScreen()) refreshAlerts(); }, 120000),
+      setInterval(() => { if (onScreen() && host.tab() !== "timetable") renderBoard(); }, 15000),
     ];
   }
   function stopTimers() { st.timers.forEach(clearInterval); st.timers = []; }
 
+  function markSystem() {
+    document.body.classList.toggle("sys-cta", st.active);
+    document.querySelectorAll(".sys-switch [data-sys]").forEach((b) => b.setAttribute("aria-selected", String((b.dataset.sys === "cta") === st.active)));
+  }
   async function setActive(on) {
     st.active = on;
     localStorage.setItem(KEY.system, on ? "cta" : "metra");
-    document.body.classList.toggle("sys-cta", on);
-    document.querySelectorAll(".sys-switch [data-sys]").forEach((b) => b.setAttribute("aria-selected", String((b.dataset.sys === "cta") === on)));
+    markSystem();
     host.mapView.closePopups();
     host.mapView.clearSelection(false);
     if (host.mapView.lineFocus) host.mapView.setLineFocus(null, { fit: false });
@@ -698,20 +602,17 @@
 
   function init(h) {
     host = h;
-    fromPick = pickerFor("cta-from", "cta-from-list", () => st.station, (id) => selectStation(id), false);
-    toPick = pickerFor("cta-to", "cta-to-list", () => st.dest, (id) => selectDest(id), true);
+    fromPick = pickerFor("cta-from", "cta-from-list", () => st.station, selectStation, false);
+    toPick = pickerFor("cta-to", "cta-to-list", () => st.dest, selectDest, true);
     $("cta-swap").addEventListener("click", swap);
-    $("cta-hide-btn").addEventListener("click", () => host.hidePickers());
-    $("cta-home-btn").addEventListener("click", () => {
-      const p = st.profile;
-      if (p.home_station) selectStation(p.home_station);
-      else if (st.station) saveProfile({ home_station: st.station }, "home station");
-    });
-    $("cta-work-btn").addEventListener("click", () => {
-      const p = st.profile;
-      if (p.work_station) selectStation(p.work_station);
-      else if (st.station) saveProfile({ work_station: st.station }, "work station");
-    });
+    $("cta-hide-btn").addEventListener("click", host.hidePickers);
+    for (const kind of ["home", "work"]) {
+      $(`cta-${kind}-btn`).addEventListener("click", () => {
+        const id = st.profile[`${kind}_station`];
+        if (id) selectStation(id);
+        else if (st.station) saveProfile({ [`${kind}_station`]: st.station }, `${kind} station`);
+      });
+    }
     document.querySelectorAll(".sys-switch [data-sys]").forEach((b) => b.addEventListener("click", () => {
       const on = b.dataset.sys === "cta";
       if (on !== st.active) setActive(on);
@@ -722,13 +623,12 @@
       const b = e.target.closest("[data-trip]");
       if (b && b.closest(".cta-lc, .cta-dep")) host.pickTrain(b.dataset.trip, b.dataset.route);
     });
-    document.addEventListener("visibilitychange", () => { if (st.active && document.visibilityState === "visible") { refreshAll(); refreshAlerts(); } });
-    document.body.classList.toggle("sys-cta", st.active);
-    document.querySelectorAll(".sys-switch [data-sys]").forEach((b) => b.setAttribute("aria-selected", String((b.dataset.sys === "cta") === st.active)));
+    document.addEventListener("visibilitychange", () => { if (st.active && onScreen()) { refreshAll(); refreshAlerts(); } });
+    markSystem();
   }
 
   window.CTA = {
-    init, setActive, render, refreshAll, refreshTrains,
+    init, render, refreshTrains,
     active: () => st.active,
     profile: () => st.profile,
     updatePill,

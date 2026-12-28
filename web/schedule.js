@@ -5,14 +5,12 @@
    train there at or after that time. Metra only (CTA runs by frequency, no printed grid). */
 (() => {
   const $ = (id) => document.getElementById(id);
-  let host = null;
+  let host = null, page = null;
   const st = { route: null, direction: "inbound", day: "weekday", station: null, time: null, data: null, req: 0 };
 
-  const hhmm = (secs) => {
-    const h = Math.floor(secs / 3600) % 24, m = Math.floor(secs / 60) % 60;
-    return `${(h + 11) % 12 + 1}:${String(m).padStart(2, "0")}`;
-  };
-  const isPm = (secs) => { const h = Math.floor(secs / 3600) % 24; return h >= 12; };
+  const clock = (secs) => [Math.floor(secs / 3600) % 24, String(Math.floor(secs / 60) % 60).padStart(2, "0")];
+  const hhmm = (secs) => { const [h, m] = clock(secs); return `${(h + 11) % 12 + 1}:${m}`; };
+  const isPm = (secs) => clock(secs)[0] >= 12;
   // "HH:MM" from the time box to seconds into the service day (after midnight counts as late night).
   function inputSecs(v) {
     const [h, m] = String(v || "").split(":").map(Number);
@@ -20,15 +18,13 @@
     const s = h * 3600 + m * 60;
     return h < 3 ? s + 86400 : s;
   }
-  const secsInput = (secs) => {
-    const h = Math.floor(secs / 3600) % 24, m = Math.floor(secs / 60) % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  };
+  const secsInput = (secs) => { const [h, m] = clock(secs); return `${String(h).padStart(2, "0")}:${m}`; };
   const nowSecs = () => (st.data && st.data.today ? host.serverNow() - st.data.service_day_start : null);
 
   function init(h) {
     host = h;
-    $("sch-back").addEventListener("click", close);
+    page = host.fullPage("schedule", ["#train"]);  // a train's sheet opens on top of it
+    $("sch-back").addEventListener("click", page.close);
     $("sch-line").addEventListener("change", () => { st.route = $("sch-line").value; load(); });
     $("sch-day").addEventListener("change", (e) => { st.day = e.target.value; load(); });
     $("sch-dir").addEventListener("change", (e) => { st.direction = e.target.value; load(); });
@@ -48,7 +44,6 @@
       syncTime();
       zoom(true);
     });
-    window.addEventListener("hashchange", () => { if (!["#schedule", "#train"].includes(location.hash) && !$("schedule-page").hidden) hide(); });
   }
 
   // Open on a line (and a direction and station, if known).
@@ -61,20 +56,8 @@
     st.time = null;
     st.day = todayKind();
     $("sch-line").innerHTML = routes.map((r) => `<option value="${host.esc(r.id)}">${host.esc(r.long_name || r.short_name)}</option>`).join("");
-    const page = $("schedule-page");
-    if (page.hidden) {
-      document.body.classList.add("schedule-open");
-      window.scrollTo(0, 0);
-      host.enter(page);
-      if (location.hash !== "#schedule") history.pushState({ schedule: 1 }, "", "#schedule");
-    }
+    page.open();
     load();
-  }
-  function close() {
-    if (location.hash === "#schedule") history.back(); else hide();
-  }
-  function hide() {
-    host.leave($("schedule-page"), () => document.body.classList.remove("schedule-open"));
   }
   function todayKind() {
     const wd = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: host.tz() }).format(new Date(host.serverNow() * 1000));
@@ -119,7 +102,7 @@
   // station between two of its stops that some other train serves along with both.
   function prepare(d) {
     const served = d.trains.map((t) => t.times.map((x) => x != null));
-    d.trains.forEach((t, ti) => {
+    d.trains.forEach((t) => {
       const idx = t.times.map((x, i) => (x != null ? i : -1)).filter((i) => i >= 0);
       t.pass = t.times.map(() => false);
       for (let k = 0; k + 1 < idx.length; k++) {
@@ -127,7 +110,6 @@
         for (let i = a + 1; i < b; i++) t.pass[i] = served.some((s) => s[a] && s[i] && s[b]);
       }
       t.express = t.pass.some(Boolean);
-      t.first = idx.length ? t.times[idx[0]] : 0;
       t.last = idx.length ? t.times[idx[idx.length - 1]] : 0;
     });
   }
@@ -173,7 +155,7 @@
     grid.querySelectorAll(".target, .focus").forEach((x) => x.classList.remove("target", "focus"));
     const si = d.stations.findIndex((s) => s.id === st.station);
     if (si < 0) return;
-    const at = st.time != null ? st.time : nowSecs() != null ? nowSecs() : 0;
+    const at = st.time ?? nowSecs() ?? 0;
     let j = d.trains.findIndex((t) => t.times[si] != null && t.times[si] >= at);
     if (j < 0) j = d.trains.length - 1 - [...d.trains].reverse().findIndex((t) => t.times[si] != null);  // last train there
     const row = grid.querySelector(`tr[data-row="${si}"]`);
