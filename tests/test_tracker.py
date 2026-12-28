@@ -966,7 +966,7 @@ def test_short_look_ahead_finds_the_same_trains_as_the_full_36_hours(tracker):
         for station, limit, to in (("A", 1, None), ("A", 3, None), ("A", 2, "C"), ("B", 5, None)):
             got = [(r["trip_id"], r["time"]) for r in tracker.departures(station, limit, now=now, to=to)["departures"]]
             dest = set(tracker.static.station_children.get(to) or [to]) if to else None
-            full = tracker._candidates(tracker._station_stops(station), now, FULL_HORIZON, None, None, None, dest)
+            full = tracker._candidates(tracker.station_stops(station), now, FULL_HORIZON, None, None, None, dest)
             assert got == [(c[1], c[0]) for c in full[:limit]], (station, limit, to, minutes)
 
 

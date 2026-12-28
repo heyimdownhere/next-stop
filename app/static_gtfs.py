@@ -53,7 +53,7 @@ def parse_time(value: str) -> int | None:
     return h * 3600 + m * 60 + s
 
 
-def _parse_date(value: str) -> date | None:
+def parse_date(value: str) -> date | None:
     try:
         return datetime.strptime(value.strip(), "%Y%m%d").date()
     except ValueError:
@@ -205,7 +205,7 @@ class StaticData:
         if route_id is None or start is None:
             return None
         candidates = self.start_index.get((route_id, start), [])
-        d = _parse_date(start_date or "")
+        d = parse_date(start_date or "")
         if d is not None:
             services = self.active_services(d)
             candidates = [t for t in candidates if self.trips[t][T_SERVICE] in services]
@@ -359,7 +359,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
 
     calendar = {}
     for c in read_csv(zf, "calendar.txt"):
-        start, end = _parse_date(c.get("start_date", "")), _parse_date(c.get("end_date", ""))
+        start, end = parse_date(c.get("start_date", "")), parse_date(c.get("end_date", ""))
         if not start or not end:
             continue
         days = tuple(
@@ -370,7 +370,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
 
     calendar_dates: dict[date, dict[str, int]] = {}
     for c in read_csv(zf, "calendar_dates.txt"):
-        d = _parse_date(c.get("date", ""))
+        d = parse_date(c.get("date", ""))
         if d:
             calendar_dates.setdefault(d, {})[c.get("service_id", "")] = _int(c.get("exception_type"))
 

@@ -9,7 +9,7 @@ import time
 from .static_gtfs import S_ARR, S_DEP, S_SEQ, S_STOP, T_DIRECTION, T_ROUTE, T_SERVICE, T_SHAPE, T_SHORT_NAME
 from .tracker_helpers import SNAP_MAX_M, STALE_VEHICLE_SECONDS
 from .tracker_stations import StationQueries
-from .util import StaticJson
+from .util import StaticJson, nearest_on_path
 
 # Segments either side of a train's last snapped segment searched first.
 SNAP_WINDOW = 40
@@ -23,14 +23,8 @@ class MapQueries(StationQueries):
         result = self._all_trains(now)
         if not to or not self.static:
             return result
-        dest = set(self.static.station_children.get(to) or ([to] if to in self.static.stops else []))
-        if not dest:
-            raise KeyError(to)
-        origin = None
-        if frm:
-            origin = set(self.static.station_children.get(frm) or ([frm] if frm in self.static.stops else []))
-            if not origin:
-                raise KeyError(frm)
+        dest = self._arrival_stops(to)
+        origin = self._arrival_stops(frm) if frm else None
         keep = [t for t in result["trains"] if self._will_stop_at(t.get("trip_id"), dest, now, origin)]
         return {**result, "to": to, "from": frm, "trains": keep}
 
@@ -80,65 +74,42 @@ class MapQueries(StationQueries):
         if d is None:
             return None, None
         base = s.service_day_start(d)
-        sts = s.trip_stops.get(trip_id, [])
-        for st in sts:
+        for st in s.trip_stops[trip_id]:
             pred = self._predict(trip_id, st[S_SEQ], base)
             t = pred["time"] if pred and pred["time"] else base + st[S_DEP]
             if t >= now:
-                return (pred or {}).get("delay"), s.stop_name(st[S_STOP])
-        if sts:
-            # Just reaching the end of the line: show the terminal as next stop.
-            pred = self._predict(trip_id, sts[-1][S_SEQ], base)
-            t = pred["time"] if pred and pred["time"] else base + sts[-1][S_ARR]
-            if now - t < 15 * 60:
-                return (pred or {}).get("delay"), s.stop_name(sts[-1][S_STOP])
-        return None, None
+                break
+        else:
+            # Just reaching the end of the line: show the terminal as next stop for a while.
+            if now - (pred["time"] if pred and pred["time"] else base + st[S_ARR]) >= 15 * 60:
+                return None, None
+        return (pred or {}).get("delay"), s.stop_name(st[S_STOP])
 
     def _snap_to_shape(self, trip_id: str | None, lat: float, lon: float) -> tuple[float, float, int]:
-        """Move a GPS point onto the trip's drawn track (shapes.txt) if it's close.
-
-        GPS fixes are often a few dozen metres off, which puts the marker beside
-        the line on the map. Points further than SNAP_MAX_M stay where they are.
-        """
+        """Move a GPS point onto the trip's drawn track (shapes.txt) if it's within
+        SNAP_MAX_M: fixes are often a few dozen metres off, which puts the marker
+        beside the line on the map. Returns (lat, lon, metres moved)."""
         s = self.static
         shape = s.shapes.get(s.trips[trip_id][T_SHAPE]) if s and trip_id in s.trips else None
         if not shape or len(shape) < 2:
             return lat, lon, 0
-        coslat = math.cos(math.radians(lat))
-
-        def nearest(lo: int, hi: int):
-            """(distance², lat, lon, segment) of the nearest point on segments lo..hi-1."""
-            best = None
-            for i in range(lo, hi):
-                (alat, alon), (blat, blon) = shape[i], shape[i + 1]
-                ax, ay = (alon - lon) * 111320 * coslat, (alat - lat) * 110540
-                bx, by = (blon - lon) * 111320 * coslat, (blat - lat) * 110540
-                dx, dy = bx - ax, by - ay
-                seg2 = dx * dx + dy * dy
-                f = 0.0 if seg2 == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / seg2))
-                px, py = ax + f * dx, ay + f * dy
-                d2 = px * px + py * py
-                if best is None or d2 < best[0]:
-                    best = (d2, alat + f * (blat - alat), alon + f * (blon - alon), i)
-            return best
-
         # A train moves a little between polls: look near where it was last time
         # first, and only check the whole track if it isn't there.
         n = len(shape) - 1
         hint = self._snap_hints.get(trip_id or "")
         best = None
         if hint is not None and hint < n:
-            best = nearest(max(0, hint - SNAP_WINDOW), min(n, hint + SNAP_WINDOW + 1))
-            if best is not None and best[0] > SNAP_MAX_M ** 2:
-                best = None
-        if best is None:
-            best = nearest(0, n)
+            best = nearest_on_path(shape, lat, lon, max(0, hint - SNAP_WINDOW), min(n, hint + SNAP_WINDOW + 1))
+        if best is None or best[0] > SNAP_MAX_M ** 2:
+            best = nearest_on_path(shape, lat, lon)
         if best is None or best[0] > SNAP_MAX_M ** 2:
             return lat, lon, 0
         if len(self._snap_hints) > 2000:
             self._snap_hints.clear()
-        self._snap_hints[trip_id or ""] = best[3]
-        return best[1], best[2], round(math.sqrt(best[0]))
+        d2, i, f = best
+        self._snap_hints[trip_id or ""] = i
+        (alat, alon), (blat, blon) = shape[i], shape[i + 1]
+        return alat + f * (blat - alat), alon + f * (blon - alon), round(math.sqrt(d2))
 
     def _live_trains(self, now: float) -> list[dict]:
         s = self.static
@@ -151,18 +122,13 @@ class MapQueries(StationQueries):
                 continue
             if v.timestamp and now - v.timestamp > STALE_VEHICLE_SECONDS:
                 continue  # stopped reporting; don't leave it frozen on the map
-            trip_id = None
-            if s and v.trip:
-                trip_id = s.resolve_trip(v.trip.trip_id, v.trip.route_id, v.trip.start_time, v.trip.start_date, v.trip.direction_id)
-            route_id = (s.trips[trip_id][T_ROUTE] if trip_id else None) or (v.trip.route_id if v.trip else None)
-            route = (s.routes.get(route_id or "", {}) if s else {})
+            trip_id = self.static_trip(v.trip)
+            route_id = (s.trips[trip_id][T_ROUTE] if trip_id else None) or v.trip.route_id
             delay, next_stop, tracking = None, None, False
             gps = self._gps.get(trip_id or "")
             if gps and gps.get("finished"):
                 continue  # trip over: parked at the terminal or heading to a yard
-            if trip_id and trip_id in self._rt_by_trip:
-                delay, next_stop = self._next_stop_delay(trip_id, now)
-            elif gps:
+            if gps and trip_id not in self._rt_by_trip:
                 # No prediction from Metra: use where the train actually is.
                 delay, next_stop, tracking = gps["delay"], gps["next_stop"], True
             elif trip_id:
@@ -172,29 +138,23 @@ class MapQueries(StationQueries):
             if v.stop_id and s and v.status is not None:
                 # VehicleStopStatus: 0 INCOMING_AT, 1 STOPPED_AT, 2 IN_TRANSIT_TO
                 next_stop = s.stop_name(v.stop_id)
-            snapped = self._snap_to_shape(trip_id, v.lat, v.lon)
+            lat, lon, moved = self._snap_to_shape(trip_id, v.lat, v.lon)
             out.append({
                 "id": v.key,
                 "train": (s.trips[trip_id][T_SHORT_NAME] if trip_id else None) or labels.get(trip_id or "") or v.label,
-                "trip_id": trip_id or (v.trip.trip_id if v.trip else None),
+                "trip_id": trip_id or v.trip.trip_id,
                 "route_id": route_id,
-                "route_name": route.get("long_name", route_id),
-                "route_short": route.get("short_name", route_id),
-                "color": route.get("color", "#888888"),
-                "text_color": route.get("text_color", "#FFFFFF"),
-                "destination": s.trip_destination(trip_id) if (s and trip_id) else None,
-                "lat": snapped[0],
-                "lon": snapped[1],
-                # Metres the GPS point was moved to sit on the drawn track (0 = shown as reported).
-                "snapped_m": snapped[2],
+                **self.route_info(route_id),
+                "destination": s.trip_destination(trip_id) if trip_id else None,
+                "lat": lat,
+                "lon": lon,
+                "snapped_m": moved,
                 "bearing": v.bearing,
                 # Which way it's actually going (from its own fixes); None until it's seen moving.
                 "course": self._courses.get(v.key),
                 "delay": delay,
-                "delay_reason": (
-                    self.delay_reason(trip_id or (v.trip.trip_id if v.trip else None), route_id, now)
-                    if delay is not None and delay >= 60 else None
-                ),
+                "delay_reason": (self.delay_reason(trip_id or v.trip.trip_id, route_id, now)
+                                 if delay is not None and delay >= 60 else None),
                 "next_stop": next_stop,
                 "stopped": v.status == 1 or bool(gps and gps["at_station"]),
                 "timestamp": v.timestamp,
@@ -232,16 +192,12 @@ class MapQueries(StationQueries):
                 else:
                     continue
                 lat, lon, bearing = s.point_on_trip(trip_id, seg, frac)
-                route = s.routes.get(trip[T_ROUTE], {})
                 out.append({
                     "id": f"{trip_id}@{d.isoformat()}",
                     "train": trip[T_SHORT_NAME] or None,
                     "trip_id": trip_id,
                     "route_id": trip[T_ROUTE],
-                    "route_name": route.get("long_name", trip[T_ROUTE]),
-                    "route_short": route.get("short_name", trip[T_ROUTE]),
-                    "color": route.get("color", "#888888"),
-                    "text_color": route.get("text_color", "#FFFFFF"),
+                    **self.route_info(trip[T_ROUTE]),
                     "destination": s.trip_destination(trip_id),
                     "direction_id": trip[T_DIRECTION],
                     "lat": lat,
@@ -260,43 +216,39 @@ class MapQueries(StationQueries):
 
     def lines_geojson(self) -> dict:
         """One LineString per distinct shape used by each route. Built once per schedule."""
-        if not self.static:
-            return {"type": "FeatureCollection", "features": []}
         return self._once("lines", self._build_lines)
 
     def lines_json(self) -> StaticJson:
         return self._once("lines_json", lambda: StaticJson(
-            self.lines_geojson(), {"X-GTFS-Version": self.static.version if self.static else ""}))
+            self.lines_geojson(), {"X-GTFS-Version": self.static.version}))
 
     def _build_lines(self) -> dict:
         s = self.static
         features = []
-        route_shapes: dict[str, set[str]] = {}
-        route_longest_trip: dict[str, str] = {}
-        for tid, trip in s.trips.items():
-            if trip[T_SHAPE] in s.shapes:
-                route_shapes.setdefault(trip[T_ROUTE], set()).add(trip[T_SHAPE])
-            cur = route_longest_trip.get(trip[T_ROUTE])
-            if tid in s.trip_stops and (cur is None or len(s.trip_stops[tid]) > len(s.trip_stops[cur])):
-                route_longest_trip[trip[T_ROUTE]] = tid
         for rid, route in s.routes.items():
-            lines = [s.shapes[sh] for sh in sorted(route_shapes.get(rid, ()))]
-            if not lines and rid in route_longest_trip:
+            trips = self._route_trips().get(rid, [])
+            lines = [s.shapes[sh] for sh in sorted({trip[T_SHAPE] for _, trip in trips} & s.shapes.keys())]
+            stops = max((s.trip_stops.get(tid, []) for tid, _ in trips), key=len, default=[])
+            if not lines and stops:
                 # No shapes.txt for this route: connect its stations instead.
-                pts = [s.stops[x[S_STOP]] for x in s.trip_stops[route_longest_trip[rid]] if x[S_STOP] in s.stops]
-                lines = [[(p["lat"], p["lon"]) for p in pts]]
+                lines = [[(p["lat"], p["lon"]) for x in stops if (p := s.stops.get(x[S_STOP]))]]
             for coords in lines:
                 features.append({
                     "type": "Feature",
-                    "properties": {
-                        "route_id": rid,
-                        "name": route["long_name"],
-                        "short_name": route["short_name"],
-                        "color": route["color"],
-                    },
+                    "properties": {"route_id": rid, "name": route["long_name"], "short_name": route["short_name"],
+                                   "color": route["color"]},
                     "geometry": {"type": "LineString", "coordinates": _rounded_line(coords)},
                 })
         return {"type": "FeatureCollection", "features": features}
+
+    def _route_trips(self) -> dict[str, list[tuple[str, tuple]]]:
+        """route -> [(trip_id, trip)], built once per schedule."""
+        def build() -> dict[str, list[tuple[str, tuple]]]:
+            out: dict[str, list[tuple[str, tuple]]] = {}
+            for trip_id, trip in self.static.trips.items():
+                out.setdefault(trip[T_ROUTE], []).append((trip_id, trip))
+            return out
+        return self._once("route_trips", build)
 
 
 def _rounded_line(coords) -> list[list[float]]:

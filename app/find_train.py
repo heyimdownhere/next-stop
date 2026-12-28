@@ -1,22 +1,17 @@
 """Find my train: which Metra train is the phone on, from its location.
 
-The app sends one location reading (with the phone's direction and speed when
-it's moving). Every running train is compared with it:
+Every running train is compared with one reading from the phone:
 
-  - Distance from the phone to where Metra last reported the train, allowing
-    for how far the train could have gone since that report (its GPS fix is
-    usually 10-20 s old, and a train covers up to ~35 m a second), plus the
-    phone's own accuracy.
-  - Direction: when the phone is moving, a train seen moving the other way is
-    ruled out (that's the train passing yours). A train's direction comes from
-    its own successive GPS fixes, not Metra's "bearing": that's the way the cab
-    faces, and push-pull trains leave a terminal backwards.
-  - Trains with no live position are placed where the timetable says they
-    should be, with a much wider allowance, and never count as a sure match.
+  - Distance to where Metra last reported the train, allowing for how far it could
+    have gone since (a fix is usually 10-20 s old) and the phone's own accuracy.
+  - Direction: when the phone is moving, a train seen moving the other way is ruled
+    out (that's the train passing yours).
+  - Trains with no live position are placed by the timetable, with a much wider
+    allowance, and never count as a sure match.
 
-The answer is "high" when one train clearly fits, "low" when several could
-(typically trains standing side by side in a downtown terminal), and "none"
-("Not on a train") when no running train is near. The location isn't stored or logged.
+The answer is "high" when one train clearly fits, "low" when several could (often
+trains side by side in a downtown terminal), and "none" when no running train is
+near. The location isn't stored or logged.
 """
 
 from __future__ import annotations
@@ -63,11 +58,9 @@ def locate(tracker: Tracker, lat: float, lon: float, accuracy: float = 50.0,
             continue
         d = distance_m(lat, lon, t["lat"], t["lon"])
         nearest = d if nearest is None else min(nearest, d)
-        age = max(0.0, now - t["timestamp"]) if t.get("live") and t.get("timestamp") else None
-        if t.get("live"):
-            slack = GPS_SLACK + MAX_SPEED * min(age if age is not None else MAX_AGE, MAX_AGE)
-        else:
-            slack = SCHEDULE_SLACK
+        live = bool(t.get("live"))
+        age = max(0.0, now - t["timestamp"]) if live and t.get("timestamp") else None
+        slack = GPS_SLACK + MAX_SPEED * min(MAX_AGE if age is None else age, MAX_AGE) if live else SCHEDULE_SLACK
         allowance = slack + accuracy
         if d > allowance:
             continue
@@ -77,31 +70,24 @@ def locate(tracker: Tracker, lat: float, lon: float, accuracy: float = 50.0,
             if turn > WRONG_WAY:
                 wrong_way += 1
                 continue
-        score = d / allowance + (turn / 180 if turn is not None else 0.0) + (0.0 if t.get("live") else 0.6)
+        score = d / allowance + (turn or 0.0) / 180 + (0.0 if live else 0.6)
         candidates.append((score, d, age, t))
 
     candidates.sort(key=lambda c: c[0])
-    best = candidates[0] if candidates else None
-    if best is None:
+    if not candidates:
         confidence = "none"
-    elif best[3].get("live") and (len(candidates) == 1 or candidates[1][0] - best[0] >= CLEAR_LEAD):
-        confidence = "high"
-    else:
-        confidence = "low"
-
-    if confidence == "none":
         if nearest is None:
             message = "Not on a train. No Metra trains are running right now."
         else:
             message = f"Not on a train. The nearest running Metra train is {_far(nearest)} away."
             if wrong_way:
                 message += " A train heading the other way passed close by."
-    elif confidence == "high":
-        message = "Found your train."
-    elif not moving:
-        message = "More than one train could be yours. It's clearer once the train is moving, or pick yours."
+    elif candidates[0][3].get("live") and (len(candidates) == 1 or candidates[1][0] - candidates[0][0] >= CLEAR_LEAD):
+        confidence, message = "high", "Found your train."
     else:
-        message = "More than one train could be yours. Pick yours."
+        confidence = "low"
+        message = ("More than one train could be yours. Pick yours." if moving else
+                   "More than one train could be yours. It's clearer once the train is moving, or pick yours.")
 
     return {
         "confidence": confidence,
@@ -119,9 +105,8 @@ def _far(m: float) -> str:
 
 def _view(t: dict, d: float, age: float | None) -> dict:
     return {
-        "trip_id": t["trip_id"], "train": t.get("train"), "route_short": t.get("route_short"),
-        "color": t.get("color"), "text_color": t.get("text_color"), "destination": t.get("destination"),
-        "next_stop": t.get("next_stop"), "stopped": bool(t.get("stopped")),
+        **{k: t.get(k) for k in ("trip_id", "train", "route_short", "color", "text_color", "destination", "next_stop")},
+        "stopped": bool(t.get("stopped")),
         "distance_m": round(d), "live": bool(t.get("live")),
         "position_age_s": round(age) if age is not None else None,
     }
