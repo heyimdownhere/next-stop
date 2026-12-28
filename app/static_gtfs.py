@@ -1,12 +1,14 @@
 """Static GTFS loading, parsing and on-disk caching.
 
-Nothing here assumes a particular format for trip, service, shape or stop IDs:
-they are treated as opaque strings, because Metra is changing their format.
+Trip, service, shape and stop IDs are treated as opaque strings: Metra is changing
+their format.
 """
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import filecmp
 import hashlib
 import io
 import logging
@@ -23,7 +25,7 @@ from pathlib import Path
 from typing import Iterator
 from zoneinfo import ZoneInfo
 
-from .util import atomic_write, check_zip_size, hex_color, load_cache_file
+from .util import atomic_write, check_zip_size, hex_color, initial_bearing, load_cache_file
 
 log = logging.getLogger(__name__)
 
@@ -37,31 +39,23 @@ S_SEQ, S_STOP, S_ARR, S_DEP, S_PICKUP, S_DROPOFF = range(6)
 
 @lru_cache(maxsize=8)
 def _zone(name: str) -> ZoneInfo:
-    """The time zone object, looked up once (StaticData.tz is used constantly).
-    Not stored on StaticData itself: the pickled schedule cache may only hold
-    plain data (see util.load_cache_file)."""
+    """The time zone object, looked up once. Not stored on StaticData: the pickled
+    schedule cache may only hold plain data (see util.load_cache_file)."""
     return ZoneInfo(name)
 
 
 def parse_time(value: str) -> int | None:
     """GTFS HH:MM:SS (hours may exceed 23) -> seconds after service-day start."""
-    value = value.strip()
-    if not value:
-        return None
-    parts = value.split(":")
-    if len(parts) != 3:
-        return None
     try:
-        h, m, s = (int(p) for p in parts)
+        h, m, s = map(int, value.split(":"))
     except ValueError:
         return None
     return h * 3600 + m * 60 + s
 
 
 def _parse_date(value: str) -> date | None:
-    value = value.strip()
     try:
-        return datetime.strptime(value, "%Y%m%d").date()
+        return datetime.strptime(value.strip(), "%Y%m%d").date()
     except ValueError:
         return None
 
@@ -74,10 +68,7 @@ def read_csv(zf: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
     with zf.open(names[name]) as raw:
         text = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
         reader = csv.reader(text, skipinitialspace=True)
-        try:
-            header = [h.strip() for h in next(reader)]
-        except StopIteration:
-            return
+        header = [h.strip() for h in next(reader, [])]
         for row in reader:
             if not row or all(not c.strip() for c in row):
                 continue
@@ -139,8 +130,8 @@ class StaticData:
         idx = self._trip_index_cache.get(trip_id)
         if idx is None:
             sts = self.trip_stops.get(trip_id, [])
-            idx = ({x[S_STOP]: x[S_SEQ] for x in sts}, {x[S_SEQ]: x for x in sts})
-            self._trip_index_cache[trip_id] = idx
+            idx = self._trip_index_cache[trip_id] = (
+                {x[S_STOP]: x[S_SEQ] for x in sts}, {x[S_SEQ]: x for x in sts})
         return idx
 
     # ---- time helpers -------------------------------------------------
@@ -157,30 +148,23 @@ class StaticData:
         return datetime.fromtimestamp(ts, self.tz).date()
 
     def active_services(self, d: date) -> frozenset:
-        cached = self._services_cache.get(d)
-        if cached is not None:
-            return cached
-        weekday = d.weekday()
-        active = {
-            sid
-            for sid, (days, start, end) in self.calendar.items()
-            if days[weekday] and start <= d <= end
-        }
-        for sid, exception in self.calendar_dates.get(d, {}).items():
-            if exception == 1:
-                active.add(sid)
-            elif exception == 2:
-                active.discard(sid)
-        result = frozenset(active)
-        self._services_cache[d] = result
-        return result
+        hit = self._services_cache.get(d)
+        if hit is None:
+            active = {sid for sid, (days, start, end) in self.calendar.items()
+                      if days[d.weekday()] and start <= d <= end}
+            changes = self.calendar_dates.get(d, {})
+            active |= {sid for sid, kind in changes.items() if kind == 1}
+            active -= {sid for sid, kind in changes.items() if kind == 2}
+            hit = self._services_cache[d] = frozenset(active)
+        return hit
 
     def candidate_service_dates(self, now: float) -> list[date]:
         today = self.local_date(now)
         return [today - timedelta(days=1), today, today + timedelta(days=1)]
 
-    def trip_service_date(self, trip_id: str, now: float) -> date | None:
-        """Best guess of which service date a trip is running on right now."""
+    def trip_service_date(self, trip_id: str, now: float, early: int = 3600, late: int = 3 * 3600) -> date | None:
+        """The service date of the run of this trip that's on now (from `early` seconds
+        before it starts to `late` after it ends), or else the one closest to now."""
         trip = self.trips.get(trip_id)
         span = self.trip_spans.get(trip_id)
         if not trip or not span:
@@ -191,7 +175,7 @@ class StaticData:
                 continue
             base = self.service_day_start(d)
             start, end = base + span[0], base + span[1]
-            gap = 0 if start - 3600 <= now <= end + 3 * 3600 else min(abs(now - start), abs(now - end))
+            gap = 0 if start - early <= now <= end + late else min(abs(now - start), abs(now - end))
             if best_gap is None or gap < best_gap:
                 best, best_gap = d, gap
         return best
@@ -210,20 +194,11 @@ class StaticData:
         stops = self.trip_stops.get(trip_id)
         return self.stop_name(stops[-1][S_STOP]) if stops else None
 
-    def resolve_trip(
-        self,
-        trip_id: str | None,
-        route_id: str | None = None,
-        start_time: str | None = None,
-        start_date: str | None = None,
-        direction_id: int | None = None,
-    ) -> str | None:
-        """Map a realtime TripDescriptor onto a static trip_id.
-
-        First try the trip_id verbatim. If realtime IDs stop matching the static
-        feed (Metra is changing ID formats), fall back to matching on route +
-        scheduled start time + active service, which is ID-format independent.
-        """
+    def resolve_trip(self, trip_id: str | None, route_id: str | None = None, start_time: str | None = None,
+                     start_date: str | None = None, direction_id: int | None = None) -> str | None:
+        """Map a realtime TripDescriptor onto a static trip_id: the same id, or, if
+        realtime ids don't match the static feed's, by route, scheduled start time
+        and active service."""
         if trip_id and trip_id in self.trips:
             return trip_id
         start = parse_time(start_time or "")
@@ -247,27 +222,20 @@ class StaticData:
         key = (trip[T_SHAPE], tuple(s[S_STOP] for s in stops))
         if key in self._stop_dist_cache:
             return self._stop_dist_cache[key]
-        pts = self.shapes.get(trip[T_SHAPE] or "")
-        cum = self.shape_dists.get(trip[T_SHAPE] or "")
-        result: list[float] | None = None
-        if pts and cum and len(pts) > 1:
-            result = []
-            idx = 0
-            for s in stops:
-                stop = self.stops.get(s[S_STOP])
-                if not stop:
-                    result = None
-                    break
-                best_i, best_d = idx, float("inf")
-                for i in range(idx, len(pts)):
-                    dd = dist_m(stop["lat"], stop["lon"], pts[i][0], pts[i][1])
-                    if dd < best_d:
-                        best_i, best_d = i, dd
-                if best_d > 1500:  # shape doesn't really pass this stop
-                    result = None
-                    break
-                idx = best_i
-                result.append(cum[best_i])
+        pts = self.shapes.get(trip[T_SHAPE], [])
+        result: list[float] | None = [] if len(pts) > 1 else None
+        idx = 0
+        for s in stops if result is not None else ():
+            stop = self.stops.get(s[S_STOP])
+            if not stop:
+                result = None
+                break
+            dist, idx = min(((dist_m(stop["lat"], stop["lon"], *pts[i]), i) for i in range(idx, len(pts))),
+                            default=(math.inf, idx))
+            if dist > 1500:  # the shape doesn't really pass this stop
+                result = None
+                break
+            result.append(self.shape_dists[trip[T_SHAPE]][idx])
         self._stop_dist_cache[key] = result
         return result
 
@@ -298,13 +266,7 @@ class StaticData:
 
 
 def _bearing(p1: tuple[float, float], p2: tuple[float, float]) -> float | None:
-    if p1 == p2:
-        return None
-    lat1, lat2 = math.radians(p1[0]), math.radians(p2[0])
-    dlon = math.radians(p2[1] - p1[1])
-    x = math.sin(dlon) * math.cos(lat2)
-    y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
-    return (math.degrees(math.atan2(x, y)) + 360) % 360
+    return None if p1 == p2 else initial_bearing(*p1, *p2)
 
 
 def parse_gtfs_zip(path: Path, version: str) -> StaticData:
@@ -315,21 +277,10 @@ def parse_gtfs_zip(path: Path, version: str) -> StaticData:
 
 
 def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticData:
-    # The big tables (stop_times, shapes) are read row by row, never whole into memory.
-    agency = list(read_csv(zf, "agency.txt"))
-    routes_rows = read_csv(zf, "routes.txt")
-    stops_rows = read_csv(zf, "stops.txt")
-    trips_rows = read_csv(zf, "trips.txt")
-    st_rows = read_csv(zf, "stop_times.txt")
-    cal_rows = read_csv(zf, "calendar.txt")
-    cd_rows = read_csv(zf, "calendar_dates.txt")
-    shape_rows = read_csv(zf, "shapes.txt")
-
-    tz = (agency[0].get("agency_timezone") if agency else None) or "America/Chicago"
-    agency_name = (agency[0].get("agency_name") if agency else None) or "Metra"
+    agency = next(read_csv(zf, "agency.txt"), {})
 
     routes = {}
-    for r in routes_rows:
+    for r in read_csv(zf, "routes.txt"):
         rid = r.get("route_id", "")
         if not rid:
             continue
@@ -343,7 +294,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         }
 
     stops = {}
-    for s in stops_rows:
+    for s in read_csv(zf, "stops.txt"):
         sid = s.get("stop_id", "")
         try:
             lat, lon = float(s.get("stop_lat", "")), float(s.get("stop_lon", ""))
@@ -361,7 +312,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         }
 
     trips = {}
-    for t in trips_rows:
+    for t in read_csv(zf, "trips.txt"):
         tid = t.get("trip_id", "")
         if not tid:
             continue
@@ -375,24 +326,17 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         )
 
     trip_stops: dict[str, list[tuple]] = {}
-    for row in st_rows:
+    for row in read_csv(zf, "stop_times.txt"):
         tid = row.get("trip_id", "")
         if tid not in trips:
             continue
         arr = parse_time(row.get("arrival_time", ""))
         dep = parse_time(row.get("departure_time", ""))
-        arr = arr if arr is not None else dep
-        dep = dep if dep is not None else arr
-        trip_stops.setdefault(tid, []).append(
-            (
-                _int(row.get("stop_sequence")),
-                row.get("stop_id", ""),
-                arr,
-                dep,
-                _int(row.get("pickup_type"), 0),
-                _int(row.get("drop_off_type"), 0),
-            )
-        )
+        trip_stops.setdefault(tid, []).append((
+            _int(row.get("stop_sequence")), row.get("stop_id", ""),
+            dep if arr is None else arr, arr if dep is None else dep,
+            _int(row.get("pickup_type")), _int(row.get("drop_off_type")),
+        ))
 
     stop_departures: dict[str, list[tuple[int, str, int]]] = {}
     trip_spans: dict[str, tuple[int, int]] = {}
@@ -414,7 +358,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         deps.sort()
 
     calendar = {}
-    for c in cal_rows:
+    for c in read_csv(zf, "calendar.txt"):
         start, end = _parse_date(c.get("start_date", "")), _parse_date(c.get("end_date", ""))
         if not start or not end:
             continue
@@ -425,13 +369,13 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         calendar[c.get("service_id", "")] = (days, start, end)
 
     calendar_dates: dict[date, dict[str, int]] = {}
-    for c in cd_rows:
+    for c in read_csv(zf, "calendar_dates.txt"):
         d = _parse_date(c.get("date", ""))
         if d:
             calendar_dates.setdefault(d, {})[c.get("service_id", "")] = _int(c.get("exception_type"))
 
     raw_shapes: dict[str, list[tuple[int, float, float]]] = {}
-    for p in shape_rows:
+    for p in read_csv(zf, "shapes.txt"):
         try:
             raw_shapes.setdefault(p["shape_id"], []).append(
                 (_int(p.get("shape_pt_sequence")), float(p["shape_pt_lat"]), float(p["shape_pt_lon"]))
@@ -456,22 +400,12 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         station_children.setdefault(parent, []).append(sid)
 
     data = StaticData(
-        version=version,
-        loaded_at=time.time(),
-        timezone=tz,
-        agency_name=agency_name,
-        routes=routes,
-        stops=stops,
-        trips=trips,
-        trip_stops=trip_stops,
-        stop_departures=stop_departures,
-        calendar=calendar,
-        calendar_dates=calendar_dates,
-        shapes=shapes,
-        shape_dists=shape_dists,
-        trip_spans=trip_spans,
-        start_index=start_index,
-        station_children=station_children,
+        version=version, loaded_at=time.time(),
+        timezone=agency.get("agency_timezone") or "America/Chicago",
+        agency_name=agency.get("agency_name") or "Metra",
+        routes=routes, stops=stops, trips=trips, trip_stops=trip_stops, stop_departures=stop_departures,
+        calendar=calendar, calendar_dates=calendar_dates, shapes=shapes, shape_dists=shape_dists,
+        trip_spans=trip_spans, start_index=start_index, station_children=station_children,
     )
     log.info(
         "Parsed GTFS %s: %d routes, %d stops, %d trips, %d shapes in %.1fs",
@@ -480,37 +414,18 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
     return data
 
 
-def _clean_colors(data: StaticData) -> None:
-    """Colours in a cache written before they were checked: make them '#RRGGBB'."""
-    for r in data.routes.values():
-        r["color"] = hex_color(r.get("color"), "#888888")
-        r["text_color"] = hex_color(r.get("text_color"), "#FFFFFF")
-
-
 def _fill_missing_times(sts: list[tuple]) -> None:
     """Linearly interpolate stop times left blank (non-timepoints)."""
-    n = len(sts)
-    i = 0
-    while i < n:
-        if sts[i][S_DEP] is not None:
-            i += 1
-            continue
-        j = i
-        while j < n and sts[j][S_DEP] is None:
-            j += 1
-        if i == 0 or j == n:
-            i = j
-            continue
-        t0, t1 = sts[i - 1][S_DEP], sts[j][S_ARR]
-        for k in range(i, j):
-            t = int(t0 + (t1 - t0) * (k - i + 1) / (j - i + 1))
+    timed = [i for i, s in enumerate(sts) if s[S_DEP] is not None]
+    for i, j in zip(timed, timed[1:]):
+        t0, t1 = sts[i][S_DEP], sts[j][S_ARR]
+        for k in range(i + 1, j):
+            t = int(t0 + (t1 - t0) * (k - i) / (j - i))
             s = sts[k]
             sts[k] = (s[S_SEQ], s[S_STOP], t, t, s[S_PICKUP], s[S_DROPOFF])
-        i = j
 
 
 # ---- on-disk cache --------------------------------------------------------
-
 class StaticCache:
     """Persists the downloaded zip and a parsed pickle under CONFIG_DIR/gtfs."""
 
@@ -527,9 +442,10 @@ class StaticCache:
     def ensure_dir(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
 
-    def cached_version(self) -> str | None:
+    @staticmethod
+    def _version(path: Path) -> str | None:
         try:
-            return self.version_path.read_text().strip() or None
+            return path.read_text().strip() or None
         except OSError:
             return None
 
@@ -540,7 +456,9 @@ class StaticCache:
             payload = load_cache_file(self.pickle_path, [StaticData])
             if isinstance(payload, dict) and payload.get("cache_version") == CACHE_VERSION:
                 data: StaticData = payload["data"]
-                _clean_colors(data)
+                for r in data.routes.values():  # caches written before colours were checked
+                    r["color"] = hex_color(r.get("color"), "#888888")
+                    r["text_color"] = hex_color(r.get("text_color"), "#FFFFFF")
                 log.info("Loaded cached static GTFS %s from %s", data.version, self.pickle_path)
                 return data
         except FileNotFoundError:
@@ -550,10 +468,7 @@ class StaticCache:
         for zip_path, version_path in ((self.zip_path, self.version_path), (self.backup_zip, self.backup_version)):
             if not zip_path.exists():
                 continue
-            try:
-                version = version_path.read_text().strip() or file_digest(zip_path)
-            except OSError:
-                version = file_digest(zip_path)
+            version = self._version(version_path) or file_digest(zip_path)
             try:
                 data = parse_gtfs_zip(zip_path, version)
             except Exception as exc:
@@ -575,40 +490,27 @@ class StaticCache:
     def staged_same_as_current(self) -> bool:
         """Whether the staged download is byte-for-byte the schedule in use."""
         try:
-            if self.zip_path.stat().st_size != self.new_zip.stat().st_size:
-                return False
-            with self.zip_path.open("rb") as a, self.new_zip.open("rb") as b:
-                while True:
-                    x, y = a.read(1 << 20), b.read(1 << 20)
-                    if x != y:
-                        return False
-                    if not x:
-                        return True
+            return filecmp.cmp(self.zip_path, self.new_zip, shallow=False)
         except OSError:
             return False
 
     def mark_checked(self) -> None:
         """A full download matched the file we have: record the time of the check."""
-        try:
+        with contextlib.suppress(OSError):
             os.utime(self.zip_path)
-        except OSError:
-            pass
 
     def promote(self, version: str) -> None:
         """Make the staged download current; the old current becomes the backup."""
         if self.zip_path.exists():
             os.replace(self.zip_path, self.backup_zip)
-            old = self.cached_version()
-            if old:
+            if old := self._version(self.version_path):
                 atomic_write(self.backup_version, (old + "\n").encode())
         os.replace(self.new_zip, self.zip_path)
         atomic_write(self.version_path, (version + "\n").encode())
 
     def discard_staged(self) -> None:
-        try:
+        with contextlib.suppress(OSError):
             self.new_zip.unlink()
-        except OSError:
-            pass
 
     def save_pickle(self, data: StaticData) -> None:
         self.ensure_dir()
@@ -628,4 +530,5 @@ def check_usable(data: StaticData, today: date, days: int = 7) -> str | None:
 
 
 def file_digest(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    with path.open("rb") as fh:
+        return "sha256:" + hashlib.file_digest(fh, "sha256").hexdigest()[:16]
