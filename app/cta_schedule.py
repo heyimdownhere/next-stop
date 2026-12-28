@@ -1,10 +1,8 @@
-"""CTA 'L' schedule: the line tables, reading CTA's schedule zip, and the
-cached copy under /config/cta. Nothing here talks to the network."""
+"""CTA 'L' schedule: the line tables, CTA's service days, reading the schedule
+zip, and the cached copy under /config/cta."""
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
 import pickle
@@ -16,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .static_gtfs import parse_time, read_csv
 from .util import atomic_write, check_zip_size, hex_color, load_cache_file
 
 log = logging.getLogger(__name__)
@@ -39,11 +38,10 @@ ROUTE_IDS = {
 SHORT_NAMES = {"Red": "Red", "Blue": "Blue", "Brn": "Brown", "G": "Green", "Org": "Orange",
                "P": "Purple", "Pink": "Pink", "Y": "Yellow"}
 LINE_ORDER = ["Red", "Blue", "Brn", "G", "Org", "P", "Pink", "Y"]
-POSITION_ROUTES = "red,blue,brn,g,org,p,pink,y"
-# Red, Blue and Green trips run one way, so their trains are grouped by
-# direction: e.g. southbound Green trains to Ashland/63rd and to Cottage
-# Grove share a platform and one board card. The other lines run round trips
-# through the Loop, so their trains are grouped by destination.
+# Red, Blue and Green trips run one way, so their trains are grouped by direction:
+# southbound Green trains to Ashland/63rd and to Cottage Grove share a platform and
+# one board card. The other lines run round trips through the Loop, so theirs are
+# grouped by destination.
 DIRECTIONAL = {"Red", "Blue", "G"}
 DIR_CODES = {"North": "1", "South": "5"}  # schedule direction -> Train Tracker trDr
 
@@ -52,11 +50,7 @@ def route_id(value: str | None) -> str | None:
     """'brn', 'Brown Line', 'Brn' -> 'Brn'."""
     if not value:
         return None
-    v = value.strip()
-    if v in SHORT_NAMES:
-        return v
-    v = v.lower().removesuffix(" line").strip()
-    return ROUTE_IDS.get(v)
+    return ROUTE_IDS.get(value.strip().lower().removesuffix(" line").strip())
 
 
 def group_key(route: str, direction_code: str | None, destination: str | None) -> str:
@@ -76,16 +70,12 @@ def parse_cta_time(value: str | None) -> float | None:
         return None
 
 
-def _secs(value: str) -> int | None:
-    try:
-        h, m, s = value.strip().split(":")
-        return int(h) * 3600 + int(m) * 60 + int(s)
-    except (ValueError, AttributeError):
-        return None
-
-
 def _ymd(value: str) -> date:
-    return datetime.strptime(value.strip(), "%Y%m%d").date()
+    return datetime.strptime(value, "%Y%m%d").date()
+
+
+def midnight(d: date) -> float:
+    return datetime(d.year, d.month, d.day, tzinfo=TZ).timestamp()
 
 
 @lru_cache(maxsize=20000)
@@ -108,11 +98,8 @@ def local_hour(ts: float) -> int:
 
 def service_day_span(day: str) -> tuple[float, float]:
     """(start, end) in epoch seconds of a service day given as YYYY-MM-DD."""
-    d = date.fromisoformat(day)
-    start = datetime(d.year, d.month, d.day, tzinfo=TZ) + timedelta(seconds=SERVICE_DAY_START)
-    n = d + timedelta(days=1)
-    end = datetime(n.year, n.month, n.day, tzinfo=TZ) + timedelta(seconds=SERVICE_DAY_START)
-    return start.timestamp(), end.timestamp()
+    start = datetime.fromisoformat(day).replace(hour=SERVICE_DAY_START // 3600, tzinfo=TZ)
+    return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
 def _platform(description: str | None) -> str | None:
@@ -124,9 +111,7 @@ def _platform(description: str | None) -> str | None:
         return "Subway"
     if d.startswith("Service at ") and d.endswith(" platform"):
         return d[len("Service at "):-len(" platform")]
-    if d.startswith("Service toward "):
-        return None
-    return d
+    return None if d.startswith("Service toward ") else d
 
 
 # ---- schedule ----------------------------------------------------------------------
@@ -170,54 +155,39 @@ def parse_cta_zip(path: Path, version: str) -> CtaSchedule:
     with zipfile.ZipFile(path) as zf:
         check_zip_size(zf)
 
-        def rows(name: str):
-            with zf.open(name) as fh:
-                yield from csv.DictReader(io.TextIOWrapper(fh, "utf-8-sig"))
-
         lines = {}
-        for r in rows("routes.txt"):
-            if r.get("route_type", "").strip() == "1":
-                rid = r["route_id"].strip()
+        for r in read_csv(zf, "routes.txt"):
+            if r.get("route_type") == "1":
+                rid = r["route_id"]
                 lines[rid] = {
                     "id": rid, "short_name": SHORT_NAMES.get(rid, rid),
-                    "name": r.get("route_long_name", "").strip() or rid,
+                    "name": r.get("route_long_name") or rid,
                     "color": hex_color(r.get("route_color"), "#565A5C"),
                     "text_color": hex_color(r.get("route_text_color"), "#FFFFFF"),
                 }
-        trips = {}
-        for r in rows("trips.txt"):
-            rid = r["route_id"].strip()
-            if rid in lines:
-                trips[r["trip_id"].strip()] = (rid, r["service_id"].strip(), r.get("shape_id", "").strip(),
-                                               DIR_CODES.get(r.get("direction", "").strip()))
-        stops = {}
-        for r in rows("stops.txt"):
-            stops[r["stop_id"].strip()] = r
+        trips = {r["trip_id"]: (r["route_id"], r["service_id"], r.get("shape_id", ""), DIR_CODES.get(r.get("direction", "")))
+                 for r in read_csv(zf, "trips.txt") if r["route_id"] in lines}
+        stops = {r["stop_id"]: r for r in read_csv(zf, "stops.txt")}
         calendar = {}
-        for r in rows("calendar.txt"):
-            days = tuple(r[d].strip() == "1" for d in
+        for r in read_csv(zf, "calendar.txt"):
+            days = tuple(r[d] == "1" for d in
                          ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"))
-            calendar[r["service_id"].strip()] = (_ymd(r["start_date"]), _ymd(r["end_date"]), days)
+            calendar[r["service_id"]] = (_ymd(r["start_date"]), _ymd(r["end_date"]), days)
         exceptions: dict[date, dict[str, int]] = defaultdict(dict)
-        if "calendar_dates.txt" in zf.namelist():
-            for r in rows("calendar_dates.txt"):
-                exceptions[_ymd(r["date"])][r["service_id"].strip()] = int(r["exception_type"])
+        for r in read_csv(zf, "calendar_dates.txt"):
+            exceptions[_ymd(r["date"])][r["service_id"]] = int(r["exception_type"])
 
         # Every L stop time, per trip.
         by_trip: dict[str, list] = defaultdict(list)
-        for r in rows("stop_times.txt"):
-            tid = r["trip_id"].strip()
-            if tid not in trips:
+        for r in read_csv(zf, "stop_times.txt"):
+            if r["trip_id"] not in trips or r["stop_id"] not in stops:
                 continue
-            stop = stops.get(r["stop_id"].strip())
-            if stop is None:
-                continue
-            station = (stop.get("parent_station") or "").strip() or r["stop_id"].strip()
-            secs = _secs(r.get("departure_time") or r.get("arrival_time") or "")
+            secs = parse_time(r.get("departure_time") or r.get("arrival_time") or "")
             if secs is None:
                 continue
-            by_trip[tid].append((int(r["stop_sequence"]), station, secs, (r.get("stop_headsign") or "").strip(),
-                                 (r.get("pickup_type") or "").strip() == "1"))
+            by_trip[r["trip_id"]].append((
+                int(r["stop_sequence"]), stops[r["stop_id"]].get("parent_station") or r["stop_id"], secs,
+                r.get("stop_headsign", ""), r.get("pickup_type") == "1"))
 
         deps: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
         station_routes: dict[str, set] = defaultdict(set)
@@ -269,19 +239,17 @@ def parse_cta_zip(path: Path, version: str) -> CtaSchedule:
             if s is None:
                 continue
             stations[sid] = {
-                "id": sid, "name": s["stop_name"].strip(),
+                "id": sid, "name": s["stop_name"],
                 "lat": float(s["stop_lat"]), "lon": float(s["stop_lon"]),
                 "routes": [r for r in LINE_ORDER if r in routes] + sorted(routes - set(LINE_ORDER)),
             }
 
-        wanted = set().union(*shape_trips.values()) if shape_trips else set()
+        wanted = set().union(*shape_trips.values())
         points: dict[str, list] = defaultdict(list)
-        if wanted:
-            for r in rows("shapes.txt"):
-                sid = r["shape_id"].strip()
-                if sid in wanted:
-                    points[sid].append((int(r["shape_pt_sequence"]), round(float(r["shape_pt_lon"]), 5),
-                                        round(float(r["shape_pt_lat"]), 5)))
+        for r in read_csv(zf, "shapes.txt") if wanted else ():
+            if r["shape_id"] in wanted:
+                points[r["shape_id"]].append((int(r["shape_pt_sequence"]), round(float(r["shape_pt_lon"]), 5),
+                                              round(float(r["shape_pt_lat"]), 5)))
 
     shapes = {}
     for rid, ids in shape_trips.items():
@@ -317,7 +285,6 @@ def parse_cta_zip(path: Path, version: str) -> CtaSchedule:
     )
 
 
-
 class CtaCache:
     """/config/cta: the parsed schedule (pickle) and what CTA's server said about it."""
 
@@ -346,7 +313,7 @@ class CtaCache:
         except Exception as exc:
             log.warning("CTA schedule cache unreadable (%s); downloading again", exc)
             return None
-        if not isinstance(data, CtaSchedule) or getattr(data, "schema", None) != SCHEMA:
+        if not isinstance(data, CtaSchedule) or data.schema != SCHEMA:
             return None
         for line in data.lines.values():  # caches written before colours were checked
             line["color"] = hex_color(line.get("color"), "#565A5C")

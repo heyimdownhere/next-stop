@@ -467,16 +467,15 @@ def test_stats_need_five_days_then_show_on_time_share(recorder, monkeypatch):
         rows += [(f"2026-11-0{day}", "40100", "G:5", f"r{day}a", int(base), 240, 240, 0, 1),
                  (f"2026-11-0{day}", "40100", "G:5", f"r{day}b", int(base + 1500), 1500, 240, 1 if day == 6 else 0, 1)]
     h.record_arrivals(rows[:8])
-    hour = lambda ts: datetime.fromtimestamp(ts, TZ).hour  # noqa: E731
-    assert h.group_stats("40100", "G:5", 8, "weekday", now=_at(9, 0), hour_fn=hour) is None   # 4 days
+    assert "G:5" not in h.board_stats("40100", 8, "weekday", now=_at(9, 0))  # 4 days
     h.record_arrivals(rows[8:])
-    s = h.group_stats("40100", "G:5", 8, "weekday", now=_at(9, 0), hour_fn=hour)
+    s = h.board_stats("40100", 8, "weekday", now=_at(9, 0))["G:5"]
     assert s["days"] == 5 and s["on_time_pct"] == 50 and s["long_waits"] == 5
     assert s["longest_wait_min"] == 25 and s["sched_gap_min"] == 4.0 and s["delayed_trains"] == 1
-    assert h.group_stats("40100", "G:5", 8, "saturday", now=_at(9, 0), hour_fn=hour) is None
+    assert h.board_stats("40100", 8, "saturday", now=_at(9, 0)) == {}
     # The board shows it for that group.
     recorder._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=LIVE)))
-    monkeypatch.setattr(cta_mod, "_hour", lambda ts: 8)
+    monkeypatch.setattr(cta_mod, "local_hour", lambda ts: 8)
     d = run(recorder.arrivals("40100", now=_at(9, 0)))
     g = {x["key"]: x for x in d["groups"]}
     assert g["G:5"]["history"]["on_time_pct"] == 50 and g["Brn:Kimball"]["history"] is None

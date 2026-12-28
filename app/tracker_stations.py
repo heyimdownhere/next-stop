@@ -3,7 +3,7 @@ station, and which way a train is heading."""
 
 from __future__ import annotations
 
-from .static_gtfs import S_ARR, S_SEQ, S_STOP, T_ROUTE, _dist_m
+from .static_gtfs import S_ARR, S_SEQ, S_STOP, T_ROUTE, dist_m
 from .tracker_core import TrackerCore
 from .tracker_helpers import LOOP, STATION_ALIASES, AmbiguousStation, _norm_name
 from .util import StaticJson
@@ -101,7 +101,7 @@ class StationQueries(TrackerCore):
 
         def dist(sid: str) -> float:
             st = s.stops.get(sid)
-            return _dist_m(home["lat"], home["lon"], st["lat"], st["lon"]) if st else float("inf")
+            return dist_m(home["lat"], home["lon"], st["lat"], st["lon"]) if st else float("inf")
 
         out = [{"id": d, "minutes": m, "direction": direc} for d, (m, direc) in best.items()]
         out.sort(key=lambda r: (dist(str(r["id"])), str(r["id"])))
@@ -112,7 +112,7 @@ class StationQueries(TrackerCore):
         stop = self.static.stops.get(stop_id or "")
         if not stop:
             return None
-        return _dist_m(stop["lat"], stop["lon"], *LOOP)
+        return dist_m(stop["lat"], stop["lon"], *LOOP)
 
     def _direction(self, from_stop: str, final_stop: str | None) -> str | None:
         """'inbound' if the train ends closer to downtown than where you board.

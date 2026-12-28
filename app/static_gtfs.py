@@ -43,7 +43,7 @@ def _zone(name: str) -> ZoneInfo:
     return ZoneInfo(name)
 
 
-def _parse_time(value: str) -> int | None:
+def parse_time(value: str) -> int | None:
     """GTFS HH:MM:SS (hours may exceed 23) -> seconds after service-day start."""
     value = value.strip()
     if not value:
@@ -66,7 +66,7 @@ def _parse_date(value: str) -> date | None:
         return None
 
 
-def _read_csv(zf: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
+def read_csv(zf: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
     """Read a GTFS table row by row, tolerating whitespace around headers and values."""
     names = {Path(n).name: n for n in zf.namelist()}
     if name not in names:
@@ -105,7 +105,7 @@ def _int(value: str | None, default: int = 0) -> int:
         return default
 
 
-def _dist_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+def dist_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Fast equirectangular distance in metres (fine at city scale)."""
     x = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
     y = math.radians(lat2 - lat1)
@@ -226,7 +226,7 @@ class StaticData:
         """
         if trip_id and trip_id in self.trips:
             return trip_id
-        start = _parse_time(start_time or "")
+        start = parse_time(start_time or "")
         if route_id is None or start is None:
             return None
         candidates = self.start_index.get((route_id, start), [])
@@ -260,7 +260,7 @@ class StaticData:
                     break
                 best_i, best_d = idx, float("inf")
                 for i in range(idx, len(pts)):
-                    dd = _dist_m(stop["lat"], stop["lon"], pts[i][0], pts[i][1])
+                    dd = dist_m(stop["lat"], stop["lon"], pts[i][0], pts[i][1])
                     if dd < best_d:
                         best_i, best_d = i, dd
                 if best_d > 1500:  # shape doesn't really pass this stop
@@ -316,14 +316,14 @@ def parse_gtfs_zip(path: Path, version: str) -> StaticData:
 
 def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticData:
     # The big tables (stop_times, shapes) are read row by row, never whole into memory.
-    agency = list(_read_csv(zf, "agency.txt"))
-    routes_rows = _read_csv(zf, "routes.txt")
-    stops_rows = _read_csv(zf, "stops.txt")
-    trips_rows = _read_csv(zf, "trips.txt")
-    st_rows = _read_csv(zf, "stop_times.txt")
-    cal_rows = _read_csv(zf, "calendar.txt")
-    cd_rows = _read_csv(zf, "calendar_dates.txt")
-    shape_rows = _read_csv(zf, "shapes.txt")
+    agency = list(read_csv(zf, "agency.txt"))
+    routes_rows = read_csv(zf, "routes.txt")
+    stops_rows = read_csv(zf, "stops.txt")
+    trips_rows = read_csv(zf, "trips.txt")
+    st_rows = read_csv(zf, "stop_times.txt")
+    cal_rows = read_csv(zf, "calendar.txt")
+    cd_rows = read_csv(zf, "calendar_dates.txt")
+    shape_rows = read_csv(zf, "shapes.txt")
 
     tz = (agency[0].get("agency_timezone") if agency else None) or "America/Chicago"
     agency_name = (agency[0].get("agency_name") if agency else None) or "Metra"
@@ -379,8 +379,8 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         tid = row.get("trip_id", "")
         if tid not in trips:
             continue
-        arr = _parse_time(row.get("arrival_time", ""))
-        dep = _parse_time(row.get("departure_time", ""))
+        arr = parse_time(row.get("arrival_time", ""))
+        dep = parse_time(row.get("departure_time", ""))
         arr = arr if arr is not None else dep
         dep = dep if dep is not None else arr
         trip_stops.setdefault(tid, []).append(
@@ -444,7 +444,7 @@ def _parse_tables(zf: zipfile.ZipFile, version: str, started: float) -> StaticDa
         coords = [(lat, lon) for _, lat, lon in pts]
         cum = [0.0]
         for i in range(1, len(coords)):
-            cum.append(cum[-1] + _dist_m(*coords[i - 1], *coords[i]))
+            cum.append(cum[-1] + dist_m(*coords[i - 1], *coords[i]))
         shapes[sid], shape_dists[sid] = coords, cum
 
     station_children: dict[str, list[str]] = {}

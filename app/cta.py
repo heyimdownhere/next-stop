@@ -83,10 +83,6 @@ def _int(value) -> int:
         return 0
 
 
-def _hour(ts: float) -> int:
-    return local_hour(ts)
-
-
 class CtaTracker:
     def __init__(self, config_dir: Path, api_key: str | None, static_url: str,
                  check_hours: int = 24, enabled: bool = True, history_days: int = 0):
@@ -417,10 +413,10 @@ class CtaTracker:
         are left out."""
         if not self.history.available:
             return {}
-        hour, kind = _hour(now), day_type(service_date(now))
+        hour, kind = local_hour(now), day_type(service_date(now))
 
         async def fetch() -> dict[str, dict]:
-            stats = await asyncio.to_thread(self.history.board_stats, station, hour, kind, 30, now, _hour)
+            stats = await asyncio.to_thread(self.history.board_stats, station, hour, kind, 30, now)
             delays = await self._stats.get("delays-7d", STATS_TTL, lambda: asyncio.to_thread(
                 self.history.delay_counts, now - 7 * 86400))
             return {gk: {**s, "delays_7d": delays.get(gk, 0), "day_type": kind, "hour": hour}
