@@ -938,7 +938,7 @@
       state.departures = null;  // so the 15 s re-render doesn't bring the old board back
       lastBoardKey = null;
       $("board-title").textContent = "Choose a station";
-      $("board-list").innerHTML = "";
+      draw($("board-list"), "");
       $("board-notice").hidden = true;
       showEmpty(KIOSK ? "No commute set yet. Open the app without ?kiosk, set your home (and work) station, then reload this page."
         : state.home.home_station || state.home.work_station
@@ -967,6 +967,43 @@
     const p = $("board-empty");
     p.textContent = msg;
     p.hidden = !msg;
+  }
+
+  // Boards, timetables, the train sheet and alert lists are redrawn every 15-30 s. draw() replaces
+  // el's contents and keeps the keyboard where it was: on the same button or train, or if that
+  // train is gone, on the one after it.
+  const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
+  let lostFocus = null;  // the keyboard's place in a list that was emptied while the next one loads
+  function focusKeys(el) {
+    const seen = {};
+    return [...el.querySelectorAll(FOCUSABLE)].map((node) => {
+      const row = node.closest("[data-trip]"), trip = row && el.contains(row) ? row.dataset.trip : "";
+      const id = JSON.stringify([node.tagName, node.id, node.name, node.getAttribute("href"), trip, node.dataset, !node.id && !trip && node.classList[0]]);
+      seen[id] = (seen[id] || 0) + 1;
+      return { node, trip, key: `${id}|${seen[id]}` };
+    });
+  }
+  function draw(el, html) {
+    const active = document.activeElement;
+    let place = lostFocus && lostFocus.el === el && active === document.body ? lostFocus : null;
+    if (lostFocus && lostFocus.el === el) lostFocus = null;
+    if (el.contains(active) && active !== el) {
+      const next = document.createElement("template");
+      next.innerHTML = html;
+      if (next.innerHTML === el.innerHTML) return;  // nothing new: a screen reader isn't interrupted
+      const old = focusKeys(el), at = old.findIndex((x) => x.node === active);
+      const others = at >= 0 && old[at].trip ? [...old.slice(at + 1), ...old.slice(0, at).reverse()].filter((x) => x.trip) : [];
+      place = { el, keys: at < 0 ? [] : [old[at], ...others].map((x) => x.key) };
+    }
+    el.innerHTML = html;
+    if (!place) return;
+    if (!html) { lostFocus = place; return; }
+    const now = new Map(focusKeys(el).map((x) => [x.key, x.node]));
+    const key = place.keys.find((k) => now.has(k));
+    if (!key) return;
+    const node = now.get(key);
+    if (active.type === "number" && key === place.keys[0]) node.value = active.value;  // half typed
+    node.focus({ preventScroll: true });
   }
 
   // ---------- pieces of the boards and timetables that Metra and CTA share ----------
@@ -1087,7 +1124,7 @@
       html.push(`<h3 class="lt-head">${onTheWay.length ? "Later today" : "Still to come today"}</h3>`,
         `<ol class="lt-list">${toStart.map(later).join("")}</ol>`);
     }
-    $("tt").innerHTML = html.join("");
+    draw($("tt"), html.join(""));
   }
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-line-view]");
@@ -1110,7 +1147,7 @@
 
   function renderLineTimetable(d, now) {
     $("board-title").textContent = "Line timetable";
-    $("board-list").innerHTML = "";
+    draw($("board-list"), "");
     showEmpty("");
     const status = (t) => (t.cancelled ? CANCELLED
       : (t.live || t.tracking) && t.delay != null ? delayHtml(t.delay, t.tracking)
@@ -1189,7 +1226,7 @@
         });
       }).join("")}</ol>`);
     }
-    $("tt").innerHTML = html.join("");
+    draw($("tt"), html.join(""));
   }
 
   // The board re-renders every 15-30 s: only animate when it shows another station, direction or
@@ -1250,17 +1287,17 @@
     // Station names are buttons that show that station on the map (not on the timetable tab, which has no map).
     const stn = (s) => (!s ? "" : mapHidden() || !s.id ? esc(s.name)
       : `<button type="button" class="title-stn" data-stn="${esc(s.id)}" title="Show ${esc(s.name)} on the map">${esc(s.name)}</button>`);
-    $("board-title").innerHTML = stn(d.station) + (d.to ? ` → ${stn(d.to)}` : "");
+    draw($("board-title"), stn(d.station) + (d.to ? ` → ${stn(d.to)}` : ""));
     $("board-tag").hidden = true;  // CTA's; here the highlighted Home / Work button says it
     if (d.tab === "timetable") { renderTimetable(d, now, from); return; }
     announceFirst(d);
     if (!d.departures.length) {
-      $("board-list").innerHTML = "";
+      draw($("board-list"), "");
       showEmpty(!d.to ? "No upcoming departures found in the schedule." : noTrainsText(d, from));
       return;
     }
     showEmpty("");
-    $("board-list").innerHTML = setupCardHtml() + (d.to ? d.departures.map((r) => tripRow(r, d.to, now)).join("") : lineCards(d, now));
+    draw($("board-list"), setupCardHtml() + (d.to ? d.departures.map((r) => tripRow(r, d.to, now)).join("") : lineCards(d, now)));
     mapView.refreshPopups();  // "Leaves … at" in an open train popup follows the board
   }
   function noTrainsText(d, from) {
@@ -1408,7 +1445,7 @@
     sheet.firstRender = true;
     sheet.follow = true;
     if (sheet.data && sheet.data.trip_id === tripId) renderTrip(sheet.data);  // seen it: show it now, refresh below
-    else { sheet.data = null; $("ts-head").innerHTML = '<p class="muted">Loading…</p>'; $("ts-tl").innerHTML = ""; }
+    else { sheet.data = null; draw($("ts-head"), '<p class="muted">Loading…</p>'); draw($("ts-tl"), ""); }
     const wrap = $("trip-sheet");
     if (wrap.hidden) {
       wrap.hidden = false;
@@ -1429,7 +1466,7 @@
     let d;
     const cta = CTA.isTrip(id);
     try { d = await api(cta ? CTA.tripPath(id) : `/api/trip?trip_id=${encodeURIComponent(id)}`); } catch (e) {
-      if (sheet.firstRender) $("ts-head").innerHTML = '<p class="muted">Couldn\'t load this train.</p>';
+      if (sheet.firstRender) draw($("ts-head"), '<p class="muted">Couldn\'t load this train.</p>');
       return;
     }
     if (cta) d = CTA.toTrip(d);
@@ -1514,9 +1551,9 @@
     } else if (canAlert && d.stops.some(alertable)) {
       alertLine = '<div class="ts-alert muted">Tap 🔔 next to your stop to get a phone alert before it.</div>';
     }
-    $("ts-head").innerHTML = `<div class="ts-title">${routeChip(d)}
+    draw($("ts-head"), `<div class="ts-title">${routeChip(d)}
         <b id="ts-title">${d.train ? `#${esc(d.train)} ` : ""}to ${esc(d.destination || last.name)}</b>${pill}</div>
-      <div class="ts-sum">${cells.join("")}</div>${alertLine}${histButton(d)}`;
+      <div class="ts-sum">${cells.join("")}</div>${alertLine}${histButton(d)}`);
     const home = d.cta ? CTA.profile() : state.home;
     const tag = (st) => st.station_id && st.station_id === home.home_station ? '<span class="ts-tag home">Home</span>'
       : st.station_id && st.station_id === home.work_station ? '<span class="ts-tag work">Work</span>' : "";
@@ -1540,7 +1577,7 @@
     });
     // A Metra train heading away from Chicago is listed far end first, so Chicago is always at
     // the bottom (as for a train heading in) and the train moves up the list.
-    $("ts-tl").innerHTML = (tripReversed(d) ? rows.reverse() : rows).join("");
+    draw($("ts-tl"), (tripReversed(d) ? rows.reverse() : rows).join(""));
     $("ts-panel").style.setProperty("--line", d.color || "var(--accent)");
     renderSheetMore();
     // Only once the sheet is on screen: a hidden list can't be scrolled (reopening a train
@@ -2437,7 +2474,7 @@
       $("bell-btn").title = label;
       $("bell-btn").setAttribute("aria-label", label);
       $("bell-sub").textContent = !bannerIds.length ? "" : mine.length ? `${mine.length} on your lines` : "None on your lines";
-      $("bell-list").innerHTML = listHtml || `<li class="empty">No alerts${view.alertLines === "mine" ? " on your lines" : ""} right now.</li>`;
+      draw($("bell-list"), listHtml || `<li class="empty">No alerts${view.alertLines === "mine" ? " on your lines" : ""} right now.</li>`);
       return;
     }
     if (!bannerIds.length || bannerIds.every((id) => dismissed.has(id))) { box.hidden = true; return; }
@@ -2452,7 +2489,7 @@
       $("alerts-headline").textContent = `${other.length} alert${other.length === 1 ? "" : "s"} on other lines`;
       $("alerts-count").textContent = "Show";
     }
-    $("alerts-list").innerHTML = listHtml;
+    draw($("alerts-list"), listHtml);
   }
 
   // A line above the board when Metra says trains on the lines shown won't
@@ -2688,7 +2725,7 @@
   CTA.init({
     api, esc, chip, routeChip, toast, saveSettings, setPill, popupHtml, defaultDirection, fmtTime, fmtDateTime, untilText, serverNow,
     countdown, tripData, MAP_TITLE, boardRow, lineCard, linePill, DIRECTIONS, dirToggle, heroHtml, timetableRow, trainNumber, linePage,
-    makePicker,
+    makePicker, draw,
     boardCount, mapTrainsAll: () => view.mapTrains === "all", trainsWanted,
     hidePickers: () => $("hide-pickers-btn").click(),
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead, renderTtChips,
@@ -2707,8 +2744,8 @@
       if (state.linesGeo) mapView.setLines(state.linesGeo);
       $("cta-picker").hidden = true;
       state.departures = null;
-      $("board-list").innerHTML = "";
-      $("tt").innerHTML = "";
+      draw($("board-list"), "");
+      draw($("tt"), "");
       applyView();
       renderMapHead();
       syncMapPlaces();

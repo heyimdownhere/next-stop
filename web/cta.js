@@ -166,9 +166,9 @@
   // ---------- rendering ----------
   function renderTitle() {
     const from = st.byId.get(st.station), to = st.byId.get(st.dest);
-    $("board-title").innerHTML = from
+    host.draw($("board-title"), from
       ? `${stationHtml(from)}${to ? ` <span class="arrow">→</span> ${stationHtml(to)}` : ""}`
-      : "Choose a station";
+      : "Choose a station");
     $("board-swap").hidden = !(from && to);
     $("clear-btn").hidden = !(st.station || st.dest);
     const p = st.profile;
@@ -212,18 +212,18 @@
     const now = host.serverNow();
     const upd = $("board-updated");
     if (!st.station) {
-      list.innerHTML = "";
+      host.draw(list, "");
       host.showEmpty(st.profile.home_station || st.profile.work_station
         ? "Search for a station above, tap one on the map, or tap Home / Work."
         : "Search for a station above, or tap one on the map.");
       upd.textContent = "";
       return;
     }
-    if (!d) { list.innerHTML = ""; host.showEmpty("Loading…"); return; }
+    if (!d) { host.draw(list, ""); host.showEmpty("Loading…"); return; }
     host.showEmpty(d.groups.length ? "" : st.dest ? "No direct trains to that station soon." : "No trains in the next few hours.");
     upd.textContent = d.source === "live" ? `CTA · ${host.fmtTime(d.as_of)}` : "CTA schedule";
     const draw = st.dest ? tripRows : lineCards;
-    list.innerHTML = host.setupCardHtml(!!st.profile.home_station) + draw(d, now, host.selectedTrip());
+    host.draw(list, host.setupCardHtml(!!st.profile.home_station) + draw(d, now, host.selectedTrip()));
     showCredit(d);
   }
   function lineCards(d, now, sel) {
@@ -298,7 +298,7 @@
     const d = st.lineData, now = host.serverNow(), l = lineOf(st.ttLine);
     renderTtHead();
     $("board-updated").textContent = d && d.source === "live" ? `CTA ${host.fmtDateTime(d.as_of)}` : "CTA schedule";
-    if (!d) { $("tt").innerHTML = ""; host.showEmpty("Loading…"); return; }
+    if (!d) { host.draw($("tt"), ""); host.showEmpty("Loading…"); return; }
     host.showEmpty("");
     const label = (d.directions.find((x) => x.id === d.direction) || {}).label || "";
     const sel = host.selectedTrip();
@@ -331,8 +331,8 @@
     const tt = $("tt"), d = st.timetable;
     const now = host.serverNow();
     $("board-updated").textContent = d && d.source === "live" ? `CTA · ${host.fmtTime(d.as_of)}` : "CTA schedule";
-    if (!st.station) { tt.innerHTML = ""; host.showEmpty("Pick a CTA station to see today's trains."); return; }
-    if (!d) { tt.innerHTML = ""; host.showEmpty("Loading…"); return; }
+    if (!st.station) { host.draw(tt, ""); host.showEmpty("Pick a CTA station to see today's trains."); return; }
+    if (!d) { host.draw(tt, ""); host.showEmpty("Loading…"); return; }
     host.showEmpty("");
     renderTtHead();
     const from = nameOf(st.station);
@@ -365,7 +365,7 @@
         });
       }).join("")}</ol>`);
     }
-    tt.innerHTML = html.join("");
+    host.draw(tt, html.join(""));
     showCredit(d);
   }
   $("tt").addEventListener("click", (e) => {
