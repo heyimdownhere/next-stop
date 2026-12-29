@@ -28,6 +28,13 @@ def _get(app, host, path="/api/systems"):
     return TestClient(app, base_url=f"http://{host}").get(path)
 
 
+def test_a_refused_host_name_gets_the_security_headers_too(tmp_path):
+    r = _get(_app(tmp_path), "evil.example.com")
+    assert r.status_code == 400
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["x-frame-options"] == "DENY"
+    assert r.headers["referrer-policy"] == "same-origin" and r.headers["content-security-policy"]
+
+
 # ---- host names (DNS rebinding) ---------------------------------------------------------
 def test_by_default_only_addresses_localhost_and_tailscale_names_are_answered(tmp_path):
     app = _app(tmp_path)

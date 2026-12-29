@@ -106,9 +106,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.commute, app.state.systems = commute, systems
     app.state.stop_alerts, app.state.commute_alerts = stop_alerts, commute_alerts
 
-    # Added innermost first. A request goes through them in the opposite order: host
-    # check, safety headers (also on the refusals after it), who is asking, spam limit (which counts
-    # per account), admin token, body size, compression.
+    # Added innermost first. A request goes through them in the opposite order: safety
+    # headers (so every answer has them, refusals too), host check, who is asking, spam limit
+    # (which counts per account), admin token, body size, compression.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
     app.add_middleware(BodyLimit, max_bytes=64 * 1024)
     if settings.admin_token:
@@ -118,8 +118,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     verifier = (AccessVerifier(settings.access_team or "", settings.access_aud or "")
                 if settings.access_enabled else None)
     app.add_middleware(Identity, hosts=settings.access_hosts, verifier=verifier, owner_email=settings.owner_email)
-    app.add_middleware(SecurityHeaders)
     app.add_middleware(HostCheck, allowed=settings.allowed_hosts, access=settings.access_hosts)
+    app.add_middleware(SecurityHeaders)
 
     @app.get("/api/me")
     def me(request: Request):
