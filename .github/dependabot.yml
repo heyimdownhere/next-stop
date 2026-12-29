@@ -1,15 +1,19 @@
 # Weekly pull requests for newer versions: Python packages (requirements.txt
 # and the full lock), the base image, and the GitHub Actions used by CI.
+# cooldown: a new version is offered after a week, so a hijacked one has been noticed by then.
+# (Security fixes do not wait.)
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       python: { patterns: ["*"] }
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     ignore:
       # New Python versions (3.12 -> 3.13 ...) are moved to by hand, after testing.
       - dependency-name: python
@@ -17,5 +21,6 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       actions: { patterns: ["*"] }
