@@ -722,13 +722,17 @@
     });
   }
 
+  // Next to the board's title: swap From and Going to (a line's timetable has neither).
+  function syncSwap() {
+    $("board-swap").hidden = !(state.station && state.dest) || (state.tab === "timetable" && !!state.ttLine);
+  }
   function updateHomeUi() {
     if (CTA.active()) return;  // the CTA side draws its own Home/Work
     if (state.stations.length) syncMapPlaces();
     const p = state.home;
     const both = !!(p.home_station && p.work_station);
     const atWork = !!p.work_station && state.station === p.work_station;
-    $("board-swap").hidden = !(state.station && state.dest) || (state.tab === "timetable" && !!state.ttLine);
+    syncSwap();
     updateClear();
     const places = [
       ["home", "Home", p.home_station, p.work_station, both ? viewIs(p.work_station, p.home_station) : viewIs(p.home_station, p.home_dest)],
@@ -1105,7 +1109,6 @@
 
   function renderLineTimetable(d, now) {
     $("board-title").textContent = "Line timetable";
-    $("board-swap").hidden = true;
     $("board-list").innerHTML = "";
     showEmpty("");
     const status = (t) => (t.cancelled ? CANCELLED
@@ -1240,6 +1243,7 @@
       : asOf.schedule_published ? `Metra schedule ${asOf.schedule_published.split(" ")[0]}` : "Metra data";
     $("board-updated").title = $("data-line").textContent = dataStatement(asOf);
     $("data-line").hidden = false;
+    syncSwap();
     if (d.kind === "line") { renderLineTimetable(d, now); return; }
     const from = d.station ? d.station.name : "";
     // Station names are buttons that show that station on the map (not on the timetable tab, which has no map).
