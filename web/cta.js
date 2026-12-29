@@ -537,7 +537,7 @@
       running: true, live: true, delay: d.delayed ? 360 : null,
       status_html: d.delayed ? '<span class="badge cancel">Delayed</span>'
         : delays.length ? `<span class="muted">Delayed ${delays.length}× today</span>` : "On the move",
-      source_note: "From CTA Train Tracker",
+      source_note: (d.passed || []).some((s) => s.source === "estimated") ? "From CTA Train Tracker · earlier stops estimated" : "From CTA Train Tracker",
     };
   }
   const tripPath = (id) => (id.startsWith("ctap:") ? `/api/cta/planned?${id.slice(5)}`
