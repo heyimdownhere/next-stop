@@ -359,7 +359,7 @@
         const arr = r.final_arrival ? `arrives <b>${esc(host.fmtTime(r.final_arrival))}</b>` : "";
         return host.timetableRow({
           cls: `${i === 0 ? " next" : ""}${r.run && sel === tripId(r.run) ? " selected" : ""}`,
-          attrs: r.run ? host.tripData(tripId(r.run), r.route_id) : plannedAttr(plannedId(r.key, st.station, r.time, r.destination)),
+          attrs: r.run ? `${host.tripData(tripId(r.run), r.route_id)} tabindex="0" role="button"` : plannedAttr(plannedId(r.key, st.station, r.time, r.destination)),
           time: r.time, main: `${many ? `${host.routeChip(r)} ` : ""}${esc(r.destination || r.route_name)}${host.trainNumber(r.run)}`,
           sub: [arr, liveText(r)].filter(Boolean).join(" · "), until: r.due || mins <= 0 ? "Now" : host.untilText(mins),
         });

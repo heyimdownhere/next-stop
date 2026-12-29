@@ -1182,7 +1182,7 @@
         const name = !r.arriving ? esc(r.destination || r.route_name)
           : `${allArriving ? "" : '<span class="lt-arrtag">Arriving</span> '}From ${esc(r.origin || "")}`;
         return timetableRow({
-          cls: `${r.cancelled ? " cancelled" : ""}${r === next ? " next" : ""}`, attrs: ` data-trip="${esc(r.trip_id)}"`,
+          cls: `${r.cancelled ? " cancelled" : ""}${r === next ? " next" : ""}`, attrs: ` data-trip="${esc(r.trip_id)}" tabindex="0" role="button"`,
           time: r.time, was: wasTime(r), main: `${lines.length > 1 ? `${routeChip(r)} ` : ""}${name}${trainNumber(r.train)}`,
           sub: [arr, status].filter(Boolean).join(" · "), until: r.cancelled ? "" : mins <= 0 ? "Now" : untilText(mins),
         });
