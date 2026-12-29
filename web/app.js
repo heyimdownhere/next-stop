@@ -561,7 +561,7 @@
           if (st.header) return `<li class="group" role="presentation">${esc(st.header)}</li>`;
           if (st.disabled) return `<li class="disabled" aria-disabled="true"><span>${esc(st.name)} <small class="muted">${esc(st.hint || "")}</small></span><span class="chips">${routeChips(st.routes)}</span></li>`;
           i += 1;
-          return `<li role="option" id="${listId}-${i}" data-id="${esc(st.id)}" aria-selected="${i === active}"><span>${esc(st.name)}${st.hint ? ` <small class="muted">${esc(st.hint)}</small>` : ""}</span><span class="chips">${st.chips != null ? st.chips : routeChips(st.routes)}</span></li>`;
+          return `<li role="option" id="${listId}-${i}" data-id="${esc(st.id)}" aria-selected="${i === active}"><span>${esc(st.name)}${st.nameExtra || ""}${st.hint ? ` <small class="muted">${esc(st.hint)}</small>` : ""}</span><span class="chips">${st.chips != null ? st.chips : routeChips(st.routes)}</span></li>`;
         }).join("")
         : '<li class="empty">No matching stations</li>');
       open(true);
@@ -2688,6 +2688,7 @@
   CTA.init({
     api, esc, chip, routeChip, toast, saveSettings, setPill, popupHtml, defaultDirection, fmtTime, fmtDateTime, untilText, serverNow,
     countdown, tripData, MAP_TITLE, boardRow, lineCard, linePill, DIRECTIONS, dirToggle, heroHtml, timetableRow, trainNumber, linePage,
+    makePicker,
     boardCount, mapTrainsAll: () => view.mapTrains === "all", trainsWanted,
     hidePickers: () => $("hide-pickers-btn").click(),
     setupCardHtml: (hasHome) => setupCardHtml("cta", hasHome), mapView, applyView, showEmpty, renderMapHead, renderTtChips,

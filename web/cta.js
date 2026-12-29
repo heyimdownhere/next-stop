@@ -404,34 +404,17 @@
     return st.stations.map((s) => [score(s), s]).filter(([n]) => n >= 0)
       .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).map(([, s]) => s);
   }
+  // Metra's station boxes, with CTA's stations: coloured dots for the lines, in the list and
+  // in the box itself (hidden while you type there).
   function pickerFor(inputId, listId, getValue, onSelect, allowClear) {
-    const input = $(inputId), list = $(listId);
-    let items = [];
-    const current = () => (st.byId.get(getValue()) || {}).display || "";
-    const dots = $(`${inputId}-dots`);
-    const syncDots = () => { if (dots) dots.innerHTML = dotsHtml((st.byId.get(getValue()) || {}).routes); };
-    function render() {
-      items = matches(input.value).slice(0, 80);
-      list.innerHTML = (allowClear && getValue() ? '<li role="option" data-id="" class="clear-opt">Any destination</li>' : "")
-        + (items.length ? items.map((s) => `<li role="option" data-id="${esc(s.id)}"><span>${stationHtml(s)}</span></li>`).join("")
-          : '<li class="empty">No matching stations</li>');
-      list.hidden = false;
-      input.setAttribute("aria-expanded", "true");
-    }
-    function choose(id) { list.hidden = true; input.blur(); onSelect(id); input.value = current(); syncDots(); }
-    input.addEventListener("focus", () => { input.select(); render(); if (dots) dots.hidden = true; });
-    input.addEventListener("input", render);
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); if (allowClear && !input.value.trim()) choose(""); else if (items[0]) choose(items[0].id); }
-      else if (e.key === "Escape") { list.hidden = true; input.value = current(); input.blur(); }
-    });
-    input.addEventListener("search", () => { if (allowClear && !input.value) choose(""); });
-    list.addEventListener("mousedown", (e) => { const li = e.target.closest("li[data-id]"); if (li) { e.preventDefault(); choose(li.dataset.id); } });
-    input.addEventListener("blur", () => setTimeout(() => {
-      list.hidden = true; input.setAttribute("aria-expanded", "false"); input.value = current();
-      if (dots) { dots.hidden = false; syncDots(); }
-    }, 120));
-    return { sync: () => { if (document.activeElement !== input) input.value = current(); syncDots(); } };
+    const input = $(inputId), dots = $(`${inputId}-dots`);
+    const pick = host.makePicker({ inputId, listId, getValue, onSelect, allowClear, nameOf: stationName,
+      suggest: (q) => matches(q).map((s) => ({ id: s.id, name: s.display, nameExtra: dotsHtml(s.routes), chips: "" })) });
+    const syncDots = () => { dots.innerHTML = dotsHtml((st.byId.get(getValue()) || {}).routes); };
+    input.addEventListener("focus", () => { dots.hidden = true; });
+    input.addEventListener("blur", () => setTimeout(() => { dots.hidden = false; syncDots(); }, 120));
+    // Not while you're typing in it: the board redraws every 15 seconds.
+    return { sync: () => { if (document.activeElement !== input) pick.sync(); syncDots(); } };
   }
   let fromPick, toPick;
   function renderPicker() {
