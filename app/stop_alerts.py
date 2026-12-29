@@ -611,6 +611,8 @@ class StopAlerts:
         # The countdown only goes down, and a missed step isn't sent late.
         fewest_sent = min((int(s.split(":", 1)[1]) for s in w.sent if s.startswith("stops:")), default=device.stops + 1)
         count = "stops" in want and togo is not None and togo <= device.stops and togo < fewest_sent
+        if togo == 1 and "previous" in w.sent:
+            count = False  # "next stop is yours" has already gone out
         if "previous" in want and togo == 1 and "previous" not in w.sent:
             kinds.append("previous")
         if count:

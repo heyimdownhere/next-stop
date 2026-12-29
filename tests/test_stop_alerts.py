@@ -123,6 +123,17 @@ def test_stops_away_starts_at_the_current_count_and_shares_next_stop(tracker, tm
     assert a.notifier.titles() == ["2 stops to Central", "Next stop: Central"]
 
 
+def test_stops_away_turned_on_after_stop_before_went_out_says_nothing_more(tracker, tmp_path):  # noqa: F811
+    a, dev = _alerts(tracker, tmp_path, alerts=["previous"])
+    a.add(dev, "t-0800", 2, now=at(7, 50))
+    run(a.check(at(8, 11)))           # left Bravo: "Next stop: Central"
+    a.update_settings(dev, ["previous", "stops"], None, stops=2)
+    run(a.check(at(8, 12)))           # it was "1 stops to Central"
+    a.update_settings(dev, ["stops"], None, stops=2)
+    run(a.check(at(8, 13)))
+    assert a.notifier.titles() == ["Next stop: Central"]
+
+
 def test_delay_updates_come_when_the_train_gets_5_min_later(tracker, tmp_path):  # noqa: F811
     from tests.test_tracker import _apply, _tu
     a, dev = _alerts(tracker, tmp_path, alerts=["arrived"])
