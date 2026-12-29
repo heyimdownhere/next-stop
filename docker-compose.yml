@@ -1,5 +1,6 @@
 # Settings come from a .env file next to this one (copy .env.example to .env).
 # Every value has a default, so `docker compose up -d` works with no .env.
+# One left empty here (`:-}`) gets the app's own default.
 services:
   next-stop:
     image: ${IMAGE:-ghcr.io/heyimdownhere/next-stop:latest}
@@ -15,6 +16,7 @@ services:
       METRA_API_TOKEN: ${METRA_API_TOKEN:-}
       CTA_TRAIN_TRACKER_KEY: ${CTA_TRAIN_TRACKER_KEY:-}
       CTA_ENABLED: ${CTA_ENABLED:-true}
+      CTA_STATIC_CHECK_HOURS: ${CTA_STATIC_CHECK_HOURS:-}
       TZ: ${TZ:-America/Chicago}
       PORT: ${PORT:-8080}
       HOME_STATION: ${HOME_STATION:-}
@@ -23,14 +25,21 @@ services:
       COMMUTE_SWITCH_TIME: ${COMMUTE_SWITCH_TIME:-12:00}
       WORK_DAYS: ${WORK_DAYS:-mon-fri}
       HISTORY_DAYS: ${HISTORY_DAYS:-365}
+      HISTORY_DETAIL_DAYS: ${HISTORY_DETAIL_DAYS:-}
+      HISTORY_POSITION_SECONDS: ${HISTORY_POSITION_SECONDS:-}
       CTA_HISTORY_DAYS: ${CTA_HISTORY_DAYS:-90}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      ACCESS_HOSTS: ${ACCESS_HOSTS:-}
+      ACCESS_TEAM: ${ACCESS_TEAM:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
       STOP_ALERTS: ${STOP_ALERTS:-true}
       NTFY_URL: ${NTFY_URL:-https://ntfy.sh}
       NTFY_TOKEN: ${NTFY_TOKEN:-}
       HOME_ASSISTANT_URL: ${HOME_ASSISTANT_URL:-}
       HOME_ASSISTANT_TOKEN: ${HOME_ASSISTANT_TOKEN:-}
+      HOME_ASSISTANT_TOKEN_FILE: ${HOME_ASSISTANT_TOKEN_FILE:-}
       CLIENT_REQUESTS_PER_MINUTE: ${CLIENT_REQUESTS_PER_MINUTE:-600}
       PUID: ${PUID:-99}
       PGID: ${PGID:-100}
@@ -42,3 +51,5 @@ services:
       MAP_DOWNLOAD: ${MAP_DOWNLOAD:-true}
       MAP_MAX_ZOOM: ${MAP_MAX_ZOOM:-15}
       MAP_REFRESH_DAYS: ${MAP_REFRESH_DAYS:-30}
+      MAP_SOURCE: ${MAP_SOURCE:-}
+      MAP_BBOX: ${MAP_BBOX:-}

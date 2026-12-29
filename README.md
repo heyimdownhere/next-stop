@@ -113,7 +113,7 @@ cp .env.example .env    # then edit .env: API keys, stations, port...
 docker compose up -d
 ```
 
-Compose only passes on the variables listed in `docker-compose.yml`. To use another one from [Configuration](#configuration), add it there too.
+Compose passes on every variable in `.env.example`. The few others under [Configuration](#configuration) (`HOST`, `CONFIG_DIR`, and the `_FILE` variables except `HOME_ASSISTANT_TOKEN_FILE`) need adding to `docker-compose.yml` too.
 
 To build the image yourself, run `docker build -t next-stop:latest .` and use `next-stop:latest` as the image (compose: `IMAGE=next-stop:latest`).
 
