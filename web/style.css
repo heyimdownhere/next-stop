@@ -716,7 +716,7 @@ body.map-only .map-clear { top: calc(var(--map-head-h, 120px) + 8px); }
 .lt-dir::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 5px);
   border-radius: 7px; background: var(--panel); box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
   transition: transform .4s var(--ease); }
-.lt-dir:has(button[data-dir="outbound"][aria-pressed="true"])::before { transform: translateX(calc(100% + 4px)); }
+.lt-dir:has(button:nth-of-type(2)[aria-pressed="true"])::before { transform: translateX(calc(100% + 4px)); }
 .lt-dir button { position: relative; z-index: 1; flex: 1; padding: 7px 6px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: color .3s ease; }
 .lt-dir button[aria-pressed="true"] { color: var(--text); }
 .lt-head { display: flex; align-items: center; gap: 7px; margin: 14px 2px 8px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
