@@ -947,14 +947,15 @@
       updateHomeUi();
       return;
     }
+    // Another station, Going to, tab or line picked while loading: that one's answer draws the board.
+    const stale = () => url !== departuresUrl(state.tab);
     let d;
     try { d = await api(url); } catch (e) {
       console.warn(e);
-      if (!line) showEmpty("Couldn't load departures. Retrying…");
+      if (!line && !stale()) showEmpty("Couldn't load departures. Retrying…");
       return;
     }
-    // Switched tabs, or to another line, while loading.
-    if (tab !== state.tab || (tab === "timetable" && line !== state.ttLine)) return;
+    if (stale()) return;
     d.tab = tab;
     if (line) d.kind = "line";
     cacheBoard(url, d);

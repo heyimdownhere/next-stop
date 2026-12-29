@@ -99,13 +99,13 @@
 
   async function refreshBoard() {
     if (!st.active || !st.station) { st.board = null; return; }
-    const id = st.station;
+    const id = st.station, to = st.dest;
     // "Trains on the board" in Settings: per line and direction here, up to 10.
     const limit = Math.max(1, Math.min(10, host.boardCount()));
-    const q = `station=${encodeURIComponent(id)}${st.dest ? `&to=${encodeURIComponent(st.dest)}` : ""}&limit=${limit}`;
+    const q = `station=${encodeURIComponent(id)}${to ? `&to=${encodeURIComponent(to)}` : ""}&limit=${limit}`;
     try {
       const d = await host.api(`/api/cta/arrivals?${q}`);
-      if (id === st.station) st.board = d;
+      if (id === st.station && to === st.dest) st.board = d;
     } catch (e) { console.warn(e); }
   }
   async function refreshTimetable() {
