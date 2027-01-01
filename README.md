@@ -262,3 +262,7 @@ pip-compile --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url 
 ## Credits
 
 Schedule and realtime data are provided by Metra. This project is not affiliated with Metra. The map uses [MapLibre GL JS](https://maplibre.org/) (BSD-3) and [Protomaps](https://protomaps.com) basemaps (© OpenStreetMap contributors), both vendored. Optional online backgrounds come from [OpenFreeMap](https://openfreemap.org) / OpenMapTiles (© OpenStreetMap contributors) and Esri World Imagery, and the rail overlay from OpenRailwayMap (CC-BY-SA).
+
+## Licence
+
+GPL-3.0. See [LICENSE](LICENSE).
